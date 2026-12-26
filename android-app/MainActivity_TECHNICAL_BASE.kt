@@ -304,6 +304,27 @@ private data class NexusCoreReport(
     val conflictCount: Int, val memoryLinks: List<String>
 )
 
+private fun nexusConceptRole(concept: String): String = when (concept.lowercase(Locale.ROOT)) {
+    "stabilisierende veränderung", "destabilisierende veränderung", "stabilität",
+    "wirkung", "folge", "grenze" -> "OUTCOME"
+    "rückkopplung", "anpassung", "entwicklung", "dynamik", "emergenz", "prozess" -> "PROCESS"
+    "system", "gespeicherte erfahrung", "erinnerung", "veränderbare regel",
+    "möglichkeit", "potential", "struktur", "information", "kontext", "beziehung" -> "ENTITY"
+    else -> "UNKNOWN"
+}
+
+private fun nexusRelationFor(left: String, right: String, index: Int): String? {
+    val leftRole = nexusConceptRole(left)
+    val rightRole = nexusConceptRole(right)
+    if (leftRole == "OUTCOME" || leftRole == "UNKNOWN" || rightRole == "UNKNOWN") return null
+    if (left.equals(right, true)) return null
+    return when {
+        rightRole == "OUTCOME" -> listOf("beeinflusst", "verändert", "begrenzt")[index % 3]
+        leftRole == "PROCESS" && rightRole == "ENTITY" -> listOf("beeinflusst", "ermöglicht", "verändert")[index % 3]
+        else -> listOf("beeinflusst", "ermöglicht", "verändert", "begrenzt")[index % 4]
+    }
+}
+
 private class NexusIntegratedCore(
     private val maxCandidates: Int = 24,
     private val maxDepth: Int = 3,
@@ -327,11 +348,15 @@ private class NexusIntegratedCore(
         val relations = listOf("beeinflusst", "ermöglicht", "verändert", "begrenzt")
         val bridges = listOf("Rückkopplung", "Kontext", "Struktur", "Dynamik", "Anpassung", "Potential")
 
-        fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?): NexusCoreCandidate? {
+        fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?, statementOverride: String? = null): NexusCoreCandidate? {
             if (candidates.size >= maxCandidates || left.equals(right, true) ||
                 left.length < 5 || right.length < 5) return null
+            val validRelation = relation in relations || relation == "stabilisiert" || relation == "destabilisiert"
+            val leftRole = nexusConceptRole(left)
+            val rightRole = nexusConceptRole(right)
+            if (!validRelation || leftRole == "OUTCOME" || leftRole == "UNKNOWN" || rightRole == "UNKNOWN") return null
             val relationText = "$left $relation $right"
-            val statement = "Hypothese: $left — $relation → $right"
+            val statement = statementOverride ?: "Hypothese: $left — $relation → $right"
             val key = relationText.lowercase(Locale.ROOT)
             if (!seen.add(key)) return null
 
@@ -358,15 +383,22 @@ private class NexusIntegratedCore(
                 else -> 86.0
             }
             val novelty = if (exactEvidence) (baseNovelty - 12.0).coerceAtLeast(35.0) else baseNovelty
-            val coherence = if (relation in relations && left.length >= 5 && right.length >= 5) 88.0 else 62.0
-            val utility = when { right.length >= 7 -> 76.0; right.length >= 4 -> 70.0; else -> 55.0 }
+            val roleCompatible = leftRole in setOf("PROCESS", "ENTITY") &&
+                rightRole in setOf("PROCESS", "ENTITY", "OUTCOME")
+            val coherence = if (roleCompatible) 88.0 else 62.0
+            val utility = when (rightRole) {
+                "OUTCOME" -> 82.0
+                "PROCESS" -> 78.0
+                "ENTITY" -> 74.0
+                else -> 55.0
+            }
             val robustness = (92.0 - generation * 6.0).coerceAtLeast(62.0)
             val rawScore = novelty * 0.30 + coherence * 0.30 + utility * 0.25 + robustness * 0.15
             val score = if (explicitNegation) (rawScore - 30.0).coerceAtLeast(0.0) else rawScore
             val note = when {
                 explicitNegation -> "Möglicher Widerspruch im gespeicherten Text – Prüfung erforderlich"
-                exactEvidence -> "Ähnliche Aussage in der Erinnerung gefunden"
-                relatedMemories.isNotEmpty() -> "Mit ${relatedMemories.size} Erinnerung(en) thematisch verknüpft"
+                exactEvidence -> "Textähnlichkeit in gespeicherter Erinnerung gefunden – kein Wahrheitsbeleg"
+                relatedMemories.isNotEmpty() -> "Thematischer Erinnerungskontext (${relatedMemories.size}) – kein direkter Beleg"
                 else -> "Keine direkte Textstütze gefunden; Aussage bleibt eine unbestätigte Hypothese"
             }
             val created = NexusCoreCandidate(
@@ -385,11 +417,26 @@ private class NexusIntegratedCore(
         outer@ for (i in concepts.indices) {
             for (j in concepts.indices) {
                 if (i == j) continue
-                val relation = relations[(i + j) % relations.size]
+                val relation = nexusRelationFor(concepts[i], concepts[j], i + j) ?: continue
                 val created = addCandidate(concepts[i], relation, concepts[j], 1, null)
                 if (created != null && !created.conflict && created.score >= minimumScore) seedParents.add(created)
                 if (seedParents.size >= 6 || candidates.size >= maxCandidates) break@outer
             }
+        }
+
+        // Conditional stability scenarios: explicit rule-based templates, not discoveries or evidence.
+        val hasFeedback = concepts.contains("Rückkopplung")
+        val hasExperience = concepts.contains("gespeicherte Erfahrung") || concepts.contains("Erinnerung")
+        val hasRules = concepts.contains("veränderbare Regel")
+        if (hasFeedback && hasExperience && hasRules && candidates.size < maxCandidates) {
+            addCandidate(
+                "Rückkopplung", "beeinflusst", "System", 1, null,
+                "Hypothese (stabilisierendes Szenario): Rückkopplung kann Fehler verringern, wenn gespeicherte Erfahrungen zuverlässig geprüft und zur Korrektur genutzt werden."
+            )
+            addCandidate(
+                "Rückkopplung", "verändert", "System", 1, null,
+                "Hypothese (destabilisierendes Szenario): Rückkopplung kann Fehler verstärken, wenn fehlerhafte Erfahrungen ungeprüft in veränderbare Regeln einfließen."
+            )
         }
 
         // Every later generation derives only from accepted parents of the previous generation.
@@ -547,8 +594,6 @@ private fun nexusExtractConcepts(text: String): List<String> {
         "Folge" to listOf("folge", "folgen"),
         "Grenze" to listOf("grenze", "grenzen"),
         "Prozess" to listOf("prozess", "prozesse"),
-        "Hypothese" to listOf("hypothese", "hypothesen"),
-        "Bewertung" to listOf("bewertung", "bewertungen"),
         "Zielkonflikt" to listOf("zielkonflikt", "zielkonflikte")
     )
     val normalized = text.lowercase(Locale.ROOT)
@@ -572,7 +617,8 @@ private fun nexusExtractConcepts(text: String): List<String> {
         "dem", "des", "im", "in", "am", "an", "zu", "als", "wie", "sich",
         "über", "unter", "dann", "damit", "the", "and", "for", "with", "that",
         "untersuche", "untersuchen", "prüfe", "prüfen", "entwickle", "entwickeln",
-        "berücksichtige", "berücksichtigen", "dabei", "welche", "welcher"
+        "berücksichtige", "berücksichtigen", "dabei", "welche", "welcher",
+        "hypothese", "hypothesen", "bewertung", "bewertungen", "zielkonflikt", "zielkonflikte"
     )
     return Regex("[\\p{L}]{5,}")
         .findAll(normalized)
