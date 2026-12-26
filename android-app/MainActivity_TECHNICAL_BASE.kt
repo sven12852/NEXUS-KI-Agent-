@@ -632,7 +632,7 @@ private class NexusIntegratedCore(
         val scenarioByGeneration = scenarioCandidates.groupingBy { it.generation }.eachCount().toSortedMap()
         val scenarioLineage = scenarioCandidates.sortedWith(compareBy<NexusCoreCandidate> { it.generation }.thenBy { it.scenarioPolarity })
             .joinToString(" | ") { "G${it.generation}:${it.scenarioPolarity}->${it.parentId ?: "START"}" }
-        val scenarioDiagnostic = "SCENARIO-DIAG CORE 2.0: feedback=$hasFeedback; experience=$hasExperience; rules=$hasRules; depthLimit=$depthLimit; perGenerationLimit=$perGenerationLimit; applicable=$scenariosApplicable; created=${scenarioCandidates.size}; accepted=${scenarioAccepted.size}; byGeneration=$scenarioByGeneration; lineage=$scenarioLineage."
+        val scenarioDiagnostic = "SCENARIO-DIAG CORE 2.1: feedback=$hasFeedback; experience=$hasExperience; rules=$hasRules; depthLimit=$depthLimit; perGenerationLimit=$perGenerationLimit; applicable=$scenariosApplicable; created=${scenarioCandidates.size}; accepted=${scenarioAccepted.size}; byGeneration=$scenarioByGeneration; lineage=$scenarioLineage."
         val explanation = "$explanationBase $scenarioDiagnostic"
         return NexusCoreReport(candidates, accepted, decision, explanation, memories.size, reached, conflicts, buildMemoryLinks(memories), contrastCount)
     }
@@ -1244,7 +1244,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 2.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 2.1 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
