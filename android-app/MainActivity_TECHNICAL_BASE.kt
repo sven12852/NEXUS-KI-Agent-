@@ -1,6 +1,9 @@
 package com.nexus.infinity
 
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -603,6 +606,106 @@ private fun NexusIntegratedApp(appContext: Context) {
                     Text(status, color = cyan, fontWeight = FontWeight.SemiBold)
                     Text("Gespeicherte Erinnerungen: ${entries.size} / $NEXUS_MEMORY_LIMIT", color = Color.LightGray)
                     Text("CORE: lokal • Living Memory: 1.0 • KI: Cloudflare-Bridge", color = Color.LightGray)
+                }
+
+                NexusPanel("SYSTEM-DIAGNOSE") {
+                    Text(
+                        "Erstellt einen kompakten, kopierbaren Bericht über CORE-Zyklen, Living Memory, Beziehungen, Evolution und mögliche Konflikte. Zugangstoken und API-Schlüssel werden ausdrücklich nicht exportiert.",
+                        color = Color.LightGray
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val diagnostic = buildString {
+                                appendLine("NEXUS ∞ — SYSTEM-DIAGNOSE")
+                                appendLine("Erstellt: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date()))
+                                appendLine("App-Basis: technische integrierte Version")
+                                appendLine("Status: " + status)
+                                appendLine("Rekursionstiefe eingestellt: " + depth.toInt())
+                                appendLine("Auto-Save: " + autoSave)
+                                appendLine()
+                                appendLine("=== LIVING MEMORY ===")
+                                appendLine("Gesamteinträge: " + entries.size + " / " + NEXUS_MEMORY_LIMIT)
+                                appendLine("Beziehungen: " + relations.size)
+                                appendLine("Entwicklungsereignisse: " + evolutionEvents.size)
+                                listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
+                                    appendLine(layerName + ": " + entries.count { it.layer == layerName })
+                                }
+                                appendLine()
+                                appendLine("=== ZYKLUS-STATISTIK ===")
+                                appendLine("Gespeicherte CORE-Berichte: " + entries.count { it.type == "CORE_REPORT" })
+                                appendLine("Gespeicherte Evolution-Auswertungen: " + entries.count { it.type == "EVOLUTION_ANALYSIS" })
+                                appendLine("Gespeicherte Potential-/Hypothesen-Einträge: " + entries.count { it.layer == "POTENTIAL" })
+                                appendLine("Gespeicherte Konflikt-Einträge: " + entries.count { it.layer == "CONFLICT" })
+                                appendLine()
+                                appendLine("=== EREIGNISTYPEN ===")
+                                evolutionEvents.groupingBy { it.event }.eachCount()
+                                    .toList().sortedByDescending { it.second }.take(15)
+                                    .forEach { pair -> appendLine(pair.first + ": " + pair.second) }
+                                appendLine()
+                                appendLine("=== LETZTE ERINNERUNGEN ===")
+                                entries.take(12).forEach { entry ->
+                                    appendLine("[" + entry.layer + "/" + entry.status + "] " + entry.title)
+                                    appendLine("Zeit: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(entry.timestamp)))
+                                    appendLine("Typ/Quelle: " + entry.type + " / " + entry.source)
+                                    appendLine("Sicherheit: " + (entry.confidence * 100).toInt() + "%")
+                                    appendLine("Konzepte: " + entry.concepts.take(10).joinToString(", "))
+                                    appendLine("Inhalt: " + entry.content.take(650).replace("\n", " "))
+                                    appendLine()
+                                }
+                                appendLine("=== GESPEICHERTE BEZIEHUNGEN ===")
+                                relations.take(20).forEach { relation ->
+                                    val fromTitle = entries.firstOrNull { it.id == relation.fromId }?.title ?: relation.fromId.take(8)
+                                    val toTitle = entries.firstOrNull { it.id == relation.toId }?.title ?: relation.toId.take(8)
+                                    appendLine(fromTitle + " <-> " + toTitle + " | " + relation.type +
+                                        " | Stärke=" + "%.2f".format(Locale.ROOT, relation.strength) +
+                                        " | gemeinsame Konzepte=" + relation.sharedConcepts.joinToString(", "))
+                                }
+                                appendLine()
+                                appendLine("=== LETZTE ENTWICKLUNGSEREIGNISSE ===")
+                                evolutionEvents.take(20).forEach { event ->
+                                    appendLine(event.event + " | " + event.details.take(500))
+                                }
+                                appendLine()
+                                appendLine("=== AKTUELLER CORE-LAUF (SITZUNG) ===")
+                                coreReport?.let { report ->
+                                    appendLine("Entscheidung: " + report.decision)
+                                    appendLine("Erklärung: " + report.explanation)
+                                    appendLine("Kandidaten: " + report.candidates.size)
+                                    appendLine("Akzeptiert: " + report.accepted.size)
+                                    appendLine("Tiefe erreicht: " + report.depthReached)
+                                    appendLine("Mögliche Konflikte: " + report.conflictCount)
+                                    report.candidates.take(12).forEach { candidate ->
+                                        appendLine("- G" + candidate.generation + ": " + candidate.statement +
+                                            " | Score=" + "%.1f".format(Locale.ROOT, candidate.score) +
+                                            " | Konflikt=" + candidate.conflict +
+                                            " | " + candidate.validationNote)
+                                    }
+                                } ?: appendLine("In dieser App-Sitzung noch kein CORE-Lauf ausgeführt.")
+                                appendLine()
+                                appendLine("=== AKTUELLE EVOLUTION-AUSWERTUNG (SITZUNG) ===")
+                                evolutionReport?.let { report ->
+                                    appendLine("Zyklen laut Auswertung: " + report.cycleCount)
+                                    appendLine("Bewertung: " + report.assessment)
+                                    appendLine("Mittlerer Score: " + "%.1f".format(Locale.ROOT, report.averageScore))
+                                    appendLine("Score-Trend: " + (report.scoreTrend?.let { "%.1f".format(Locale.ROOT, it) } ?: "noch keine Vergleichsbasis"))
+                                    appendLine("Mögliche Konflikte: " + report.conflictCount)
+                                    appendLine("Konflikt-Trend: " + (report.conflictTrend?.toString() ?: "noch keine Vergleichsbasis"))
+                                    appendLine("Neue Hypothesen: " + report.newHypotheses.joinToString(" | "))
+                                    appendLine("Wiederkehrende Hypothesen: " + report.recurringHypotheses.joinToString(" | "))
+                                    appendLine("Nicht erneut aufgetaucht: " + report.changedHypotheses.joinToString(" | "))
+                                    report.insights.forEach { appendLine("Hinweis: " + it) }
+                                } ?: appendLine("In dieser App-Sitzung noch keine Evolution-Auswertung vorhanden.")
+                                appendLine()
+                                appendLine("HINWEIS: CORE- und Evolution-Bewertungen beruhen auf deterministischen Heuristiken. Wiederholung oder ein hoher Score beweisen keine sachliche Wahrheit.")
+                                appendLine("SICHERHEIT: API-Token und API-Schlüssel sind nicht Bestandteil dieses Berichts.")
+                            }
+                            val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS System-Diagnose", diagnostic))
+                            Toast.makeText(appContext, "Diagnosebericht kopiert. Du kannst ihn hier einfügen.", Toast.LENGTH_LONG).show()
+                            status = "SYSTEM-DIAGNOSE IN ZWISCHENABLAGE KOPIERT"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("SYSTEM-DIAGNOSE KOPIEREN") }
                 }
 
                 NexusPanel("AUFGABE FÜR NEXUS") {
