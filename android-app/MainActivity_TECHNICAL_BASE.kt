@@ -98,7 +98,8 @@ private data class NexusExperimentRecord(
 
 private data class NexusExperimentSimulation(
     val id: String, val protocolId: String, val timestamp: Long, val scenario: String,
-    val sampleSize: Int, val controlErrors: Int, val testErrors: Int, val seed: Long
+    val sampleSize: Int, val controlErrors: Int, val testErrors: Int, val seed: Long,
+    val pairedData: Boolean = false, val controlOnlyErrors: Int = 0, val testOnlyErrors: Int = 0
 )
 
 private data class NexusHypothesisRecord(
@@ -153,6 +154,8 @@ private fun runNexusExperimentSimulation(
     val random = Random(seed)
     var controlErrors = 0
     var testErrors = 0
+    var controlOnlyErrors = 0
+    var testOnlyErrors = 0
     repeat(sampleSize) {
         val difficulty = random.nextDouble()
         val controlProbability = (0.12 + difficulty * 0.28).coerceIn(0.0, 1.0)
@@ -162,13 +165,20 @@ private fun runNexusExperimentSimulation(
             else -> 0.0
         }
         val testProbability = (controlProbability + effect).coerceIn(0.0, 1.0)
-        if (random.nextDouble() < controlProbability) controlErrors++
-        if (random.nextDouble() < testProbability) testErrors++
+        // Gepaarter Vergleich: derselbe Zufallswert entscheidet beide Gruppen.
+        val sharedDraw = random.nextDouble()
+        val controlError = sharedDraw < controlProbability
+        val testError = sharedDraw < testProbability
+        if (controlError) controlErrors++
+        if (testError) testErrors++
+        if (controlError && !testError) controlOnlyErrors++
+        if (!controlError && testError) testOnlyErrors++
     }
     return NexusExperimentSimulation(
         id = UUID.randomUUID().toString(), protocolId = protocolId, timestamp = now,
         scenario = scenario, sampleSize = sampleSize, controlErrors = controlErrors,
-        testErrors = testErrors, seed = seed
+        testErrors = testErrors, seed = seed, pairedData = true,
+        controlOnlyErrors = controlOnlyErrors, testOnlyErrors = testOnlyErrors
     )
 }
 
@@ -542,7 +552,10 @@ private class NexusLivingMemory(context: Context) {
                         id = obj.optString("id"), protocolId = obj.optString("protocolId"),
                         timestamp = obj.optLong("timestamp"), scenario = obj.optString("scenario"),
                         sampleSize = obj.optInt("sampleSize"), controlErrors = obj.optInt("controlErrors"),
-                        testErrors = obj.optInt("testErrors"), seed = obj.optLong("seed")
+                        testErrors = obj.optInt("testErrors"), seed = obj.optLong("seed"),
+                        pairedData = obj.optBoolean("pairedData", false),
+                        controlOnlyErrors = obj.optInt("controlOnlyErrors", 0),
+                        testOnlyErrors = obj.optInt("testOnlyErrors", 0)
                     ))
                 }
             }.sortedByDescending { it.timestamp }
@@ -556,7 +569,10 @@ private class NexusLivingMemory(context: Context) {
             array.put(JSONObject().put("id", item.id).put("protocolId", item.protocolId)
                 .put("timestamp", item.timestamp).put("scenario", item.scenario)
                 .put("sampleSize", item.sampleSize).put("controlErrors", item.controlErrors)
-                .put("testErrors", item.testErrors).put("seed", item.seed))
+                .put("testErrors", item.testErrors).put("seed", item.seed)
+                .put("pairedData", item.pairedData)
+                .put("controlOnlyErrors", item.controlOnlyErrors)
+                .put("testOnlyErrors", item.testOnlyErrors))
         }
         prefs.edit().putString(experimentSimulationKey, array.toString()).apply()
     }
@@ -1671,7 +1687,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Text("Die Auswertung wird bei aktiviertem Auto-Speichern dauerhaft in Living Memory abgelegt. Wiederholung bedeutet noch keinen Wahrheitsnachweis.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                NexusPanel("EXPERIMENT ENGINE 2.7 — MEHRFACHLAUF & AUSWERTUNG") {
+                NexusPanel("EXPERIMENT ENGINE 2.8 — GEPAARTE AUSWERTUNG") {
                     Text(
                         "Hier werden Hypothesen in überprüfbare Versuche überführt. Nur tatsächlich erhobene Werte eintragen. Ein gespeicherter Datensatz ist noch keine unabhängige Bestätigung.",
                         color = Color.LightGray
@@ -1786,6 +1802,17 @@ private fun NexusIntegratedApp(appContext: Context) {
                                         Text("AUSWERTUNG • ${scenarioRuns.size} GESPEICHERTE DURCHLÄUFE", color = cyan, fontWeight = FontWeight.Bold)
                                         Text("Kontrollgruppe: Mittel ${String.format(Locale.GERMANY, "%.1f", mean(controlRates))}% • Min ${String.format(Locale.GERMANY, "%.1f", controlRates.minOrNull() ?: 0.0)}% • Max ${String.format(Locale.GERMANY, "%.1f", controlRates.maxOrNull() ?: 0.0)}% • Streuung ${String.format(Locale.GERMANY, "%.1f", spread(controlRates))} Prozentpunkte", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                                         Text("Testgruppe: Mittel ${String.format(Locale.GERMANY, "%.1f", mean(testRates))}% • Min ${String.format(Locale.GERMANY, "%.1f", testRates.minOrNull() ?: 0.0)}% • Max ${String.format(Locale.GERMANY, "%.1f", testRates.maxOrNull() ?: 0.0)}% • Streuung ${String.format(Locale.GERMANY, "%.1f", spread(testRates))} Prozentpunkte", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                        val pairedRuns = scenarioRuns.filter { it.pairedData }
+                                        if (pairedRuns.isNotEmpty()) {
+                                            val n = pairedRuns.sumOf { it.sampleSize }
+                                            val cOnly = pairedRuns.sumOf { it.controlOnlyErrors }
+                                            val tOnly = pairedRuns.sumOf { it.testOnlyErrors }
+                                            val diff = (tOnly - cOnly) * 100.0 / n
+                                            val variance = (cOnly + tOnly).toDouble() - (tOnly - cOnly).toDouble().let { it * it / n }
+                                            val se = kotlin.math.sqrt(variance.coerceAtLeast(0.0)) * 100.0 / n
+                                            Text("GEPAART: $n Fälle • Kontrolle-only=$cOnly • Test-only=$tOnly", color = cyan, style = MaterialTheme.typography.bodySmall)
+                                            Text("Differenz Test−Kontrolle: ${String.format(Locale.GERMANY, "%.2f", diff)} Prozentpunkte • Näherungsweises 95%-KI [${String.format(Locale.GERMANY, "%.2f", diff - 1.96 * se)}, ${String.format(Locale.GERMANY, "%.2f", diff + 1.96 * se)}]", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                        }
                                     }
                                     Text("Reproduzierbarkeit: Der letzte Lauf kann mit identischem Seed erneut berechnet werden. Zufallsmodell und Effektannahme bleiben künstlich; kein Messwert und kein Wahrheitsnachweis. Der Hypothesenstatus wird nicht verändert.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
                                 }
@@ -1793,7 +1820,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 OutlinedButton(onClick = {
                                     val report = buildString {
                                         val stamp = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY)
-                                        appendLine("NEXUS — VOLLSTÄNDIGER EXPERIMENTBERICHT")
+                                        appendLine("NEXUS CORE 2.8 — VOLLSTÄNDIGER EXPERIMENTBERICHT")
                                         appendLine("Erstellt: " + stamp.format(Date()))
                                         appendLine("Protokoll-ID: ${record.id}")
                                         appendLine("Hypothese: ${record.hypothesis}")
@@ -1818,12 +1845,30 @@ private fun NexusIntegratedApp(appContext: Context) {
                                             appendLine("Testgruppe: Mittel ${"%.2f".format(Locale.ROOT, avg(testRates))}% | Min ${"%.2f".format(Locale.ROOT, testRates.minOrNull() ?: 0.0)}% | Max ${"%.2f".format(Locale.ROOT, testRates.maxOrNull() ?: 0.0)}% | SD ${"%.2f".format(Locale.ROOT, sd(testRates))} Prozentpunkte")
                                             appendLine()
                                         }
-                                        appendLine("EINZELERGEBNISSE")
+                                        val pairedRuns = allRecordRuns.filter { it.pairedData }
+                                    if (pairedRuns.isNotEmpty()) {
+                                        val totalN = pairedRuns.sumOf { it.sampleSize }
+                                        val controlOnly = pairedRuns.sumOf { it.controlOnlyErrors }
+                                        val testOnly = pairedRuns.sumOf { it.testOnlyErrors }
+                                        val difference = (testOnly - controlOnly) * 100.0 / totalN
+                                        val varianceNumerator = (controlOnly + testOnly).toDouble() -
+                                            (testOnly - controlOnly).toDouble().let { it * it / totalN }
+                                        val se = kotlin.math.sqrt(varianceNumerator.coerceAtLeast(0.0)) * 100.0 / totalN
+                                        appendLine("GEPAARTE AUSWERTUNG (nur neue CORE-2.8-Läufe)")
+                                        appendLine("Gepaarte Fälle: $totalN | Kontrolle-only: $controlOnly | Test-only: $testOnly")
+                                        appendLine("Differenz Test minus Kontrolle: ${"%.2f".format(Locale.ROOT, difference)} Prozentpunkte")
+                                        appendLine("Näherungsweises 95%-Konfidenzintervall: [${"%.2f".format(Locale.ROOT, difference - 1.96 * se)}, ${"%.2f".format(Locale.ROOT, difference + 1.96 * se)}] Prozentpunkte")
+                                        appendLine("Methode: gepaarte Differenz mit Normalapproximation; bei wenigen abweichenden Paaren vorsichtig interpretieren.")
+                                    } else {
+                                        appendLine("GEPAARTE AUSWERTUNG: keine gepaarten CORE-2.8-Daten vorhanden; ältere Läufe sind nicht nachträglich paarbar.")
+                                    }
+                                    appendLine()
+                                    appendLine("EINZELERGEBNISSE")
                                         allRecordRuns.sortedBy { it.timestamp }.forEachIndexed { index, run ->
                                             appendLine("#${index + 1} | ${stamp.format(Date(run.timestamp))} | ${run.scenario} | n=${run.sampleSize} | Kontrolle=${run.controlErrors}/${run.sampleSize} (${"%.2f".format(Locale.ROOT, run.controlErrors * 100.0 / run.sampleSize)}%) | Test=${run.testErrors}/${run.sampleSize} (${"%.2f".format(Locale.ROOT, run.testErrors * 100.0 / run.sampleSize)}%) | Seed=${run.seed}")
                                         }
                                         appendLine()
-                                        appendLine("HINWEIS: Simulationsdaten sind künstlich; sie sind keine realen Messungen und kein empirischer Wahrheitsnachweis.")
+                                        appendLine("HINWEIS: Simulationsdaten sind künstlich; sie sind keine realen Messungen und kein empirischer Wahrheitsnachweis. Gepaarte Analyse nur für CORE-2.8-Datensätze; 95%-Intervall ist eine Normalapproximation.")
                                     }
                                     val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS vollständiger Experimentbericht", report))
@@ -1842,7 +1887,10 @@ private fun NexusIntegratedApp(appContext: Context) {
                                         runsJson.put(JSONObject().put("timestamp", run.timestamp)
                                             .put("scenario", run.scenario).put("sampleSize", run.sampleSize)
                                             .put("controlErrors", run.controlErrors).put("testErrors", run.testErrors)
-                                            .put("seed", run.seed))
+                                            .put("seed", run.seed)
+                                            .put("pairedData", run.pairedData)
+                                            .put("controlOnlyErrors", run.controlOnlyErrors)
+                                            .put("testOnlyErrors", run.testOnlyErrors))
                                     }
                                     val bundle = JSONObject().put("format", "NEXUS_EXPERIMENT_BUNDLE_V1")
                                         .put("protocol", protocolJson).put("simulations", runsJson).toString(2)
@@ -1892,7 +1940,10 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     timestamp = item.optLong("timestamp", System.currentTimeMillis()),
                                     scenario = item.optString("scenario", "IMPORTIERT"),
                                     sampleSize = sample, controlErrors = control, testErrors = test,
-                                    seed = item.optLong("seed")
+                                    seed = item.optLong("seed"),
+                                    pairedData = item.optBoolean("pairedData", false),
+                                    controlOnlyErrors = item.optInt("controlOnlyErrors", 0),
+                                    testOnlyErrors = item.optInt("testOnlyErrors", 0)
                                 ))
                             }
                             experimentImportText = ""
