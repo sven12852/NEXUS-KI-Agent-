@@ -295,7 +295,10 @@ private data class NexusCoreCandidate(
     val id: String, val statement: String, val parentId: String?, val generation: Int,
     val novelty: Double, val coherence: Double, val utility: Double, val robustness: Double,
     val score: Double, val left: String, val relation: String, val right: String,
-    val conflict: Boolean, val validationNote: String
+    val conflict: Boolean, val validationNote: String,
+    val prerequisite: String = "Voraussetzung nicht empirisch geprüft",
+    val expectedEffect: String = "Mögliche Folge, keine bestätigte Wirkung",
+    val counterCondition: String = "Gegenbedingung noch offen"
 )
 
 private data class NexusCoreReport(
@@ -342,6 +345,7 @@ private class NexusIntegratedCore(
 
         val memoryConcepts = memories.flatMap { it.concepts }.map { it.lowercase(Locale.ROOT) }.toSet()
         val depthLimit = requestedDepth.coerceIn(1, maxDepth)
+        val perGenerationLimit = (maxCandidates / depthLimit).coerceAtLeast(1)
         val candidates = mutableListOf<NexusCoreCandidate>()
         val seen = mutableSetOf<String>()
         var sequence = 1
@@ -349,8 +353,9 @@ private class NexusIntegratedCore(
         val bridges = listOf("Rückkopplung", "Kontext", "Struktur", "Dynamik", "Anpassung", "Potential")
 
         fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?, statementOverride: String? = null): NexusCoreCandidate? {
-            if (candidates.size >= maxCandidates || left.equals(right, true) ||
-                left.length < 5 || right.length < 5) return null
+            if (candidates.size >= maxCandidates ||
+                candidates.count { it.generation == generation } >= perGenerationLimit ||
+                left.equals(right, true) || left.length < 5 || right.length < 5) return null
             val validRelation = relation in relations || relation == "stabilisiert" || relation == "destabilisiert"
             val leftRole = nexusConceptRole(left)
             val rightRole = nexusConceptRole(right)
@@ -395,17 +400,39 @@ private class NexusIntegratedCore(
             val robustness = (92.0 - generation * 6.0).coerceAtLeast(62.0)
             val rawScore = novelty * 0.30 + coherence * 0.30 + utility * 0.25 + robustness * 0.15
             val score = if (explicitNegation) (rawScore - 30.0).coerceAtLeast(0.0) else rawScore
-            val note = when {
+            val causalPrerequisite = when (leftRole) {
+                "PROCESS" -> "Der Prozess ${left} muss im System wirksam sein"
+                "ENTITY" -> "Die Komponente ${left} muss vorhanden und funktionsfähig sein"
+                else -> "Voraussetzung für ${left} ungeklärt"
+            }
+            val causalEffect = when (relation) {
+                "ermöglicht" -> "${right} könnte dadurch ermöglicht werden"
+                "begrenzt" -> "${right} könnte eingeschränkt werden"
+                "stabilisiert" -> "${right} könnte stabilisiert werden"
+                "destabilisiert" -> "${right} könnte destabilisiert werden"
+                "verändert" -> "${right} könnte sich verändern"
+                else -> "${right} könnte beeinflusst werden"
+            }
+            val counterCondition = when (relation) {
+                "ermöglicht" -> "Wenn die Voraussetzung fehlt oder ein anderer Engpass dominiert"
+                "begrenzt" -> "Wenn Ausgleichsmechanismen die Begrenzung kompensieren"
+                "stabilisiert" -> "Wenn Rückkopplung fehlerhaft oder verzögert ist"
+                "destabilisiert" -> "Wenn Prüfung und Korrektur die Verstärkung unterbrechen"
+                else -> "Wenn Kontext oder Randbedingungen den Zusammenhang umkehren"
+            }
+            val evidenceNote = when {
                 explicitNegation -> "Möglicher Widerspruch im gespeicherten Text – Prüfung erforderlich"
                 exactEvidence -> "Textähnlichkeit in gespeicherter Erinnerung gefunden – kein Wahrheitsbeleg"
                 relatedMemories.isNotEmpty() -> "Thematischer Erinnerungskontext (${relatedMemories.size}) – kein direkter Beleg"
                 else -> "Keine direkte Textstütze gefunden; Aussage bleibt eine unbestätigte Hypothese"
             }
+            val note = "Voraussetzung: $causalPrerequisite. Erwartete Folge: $causalEffect. Gegenbedingung: $counterCondition. Evidenz: $evidenceNote"
             val created = NexusCoreCandidate(
                 id = "core_candidate_$sequence", statement = statement, parentId = parent?.id,
                 generation = generation, novelty = novelty, coherence = coherence, utility = utility,
                 robustness = robustness, score = score, left = left, relation = relation, right = right,
-                conflict = explicitNegation, validationNote = note
+                conflict = explicitNegation, validationNote = note,
+                prerequisite = causalPrerequisite, expectedEffect = causalEffect, counterCondition = counterCondition
             )
             sequence++
             candidates.add(created)
@@ -430,12 +457,12 @@ private class NexusIntegratedCore(
         val hasRules = concepts.contains("veränderbare Regel")
         if (hasFeedback && hasExperience && hasRules && candidates.size < maxCandidates) {
             addCandidate(
-                "Rückkopplung", "beeinflusst", "System", 1, null,
+                "Rückkopplung", "stabilisiert", "System", 1, null,
                 "Hypothese (stabilisierendes Szenario): Rückkopplung kann Fehler verringern, wenn gespeicherte Erfahrungen zuverlässig geprüft und zur Korrektur genutzt werden."
             )
             addCandidate(
-                "Rückkopplung", "verändert", "System", 1, null,
-                "Hypothese (destabilisierendes Szenario): Rückkopplung kann Fehler verstärken, wenn fehlerhafte Erfahrungen ungeprüft in veränderbare Regeln einfließen."
+                "Rückkopplung", "destabilisiert", "System", 1, null,
+                "Hypothese (destabilisierendes Gegen-Szenario): Rückkopplung kann Fehler verstärken, wenn fehlerhafte Erfahrungen ungeprüft in veränderbare Regeln einfließen."
             )
         }
 
@@ -480,7 +507,7 @@ private class NexusIntegratedCore(
         val explanation = when (decision) {
             "REJECT" -> "Kein Kandidat erreicht den heuristischen Mindestwert von $minimumScore."
             "REVIEW_REQUIRED" -> "$conflicts Kandidat(en) zeigen mögliche Widersprüche im gespeicherten Text. Bitte manuell prüfen."
-            "RECURSION_COMPLETE" -> "Die begrenzte Rekursion hat Generation $reached erreicht. Aus bis zu 24 erzeugten Kandidaten wurden höchstens 10 diverse Kandidaten ausgewählt; dies ist keine Wahrheitsbestätigung."
+            "RECURSION_COMPLETE" -> "Die begrenzte Rekursion hat Generation $reached erreicht. Das Kandidatenbudget wurde über $depthLimit Generation(en) verteilt (bis zu $perGenerationLimit je Generation); höchstens 10 diverse Kandidaten werden ausgewählt. Dies ist keine Wahrheitsbestätigung."
             "EXPLORE_FURTHER" -> "Es wurden geprüfte Folge-Kandidaten erzeugt. Eine weitere Generation wäre innerhalb des Limits möglich."
             else -> "Die Ausgangsgeneration enthält geeignete Kandidaten; es entstand noch keine akzeptierte Folgegeneration."
         }
@@ -948,7 +975,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(candidate.statement, color = Color.White, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Score ${"%.1f".format(Locale.ROOT, candidate.score)} • ${candidate.validationNote}",
+                                        "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Score ${"%.1f".format(Locale.ROOT, candidate.score)}\nVoraussetzung: ${candidate.prerequisite}\nErwartete Folge: ${candidate.expectedEffect}\nGegenbedingung: ${candidate.counterCondition}\nEvidenz: ${candidate.validationNote.substringAfter("Evidenz: ")}",
                                         color = Color.LightGray,
                                         style = MaterialTheme.typography.bodySmall
                                     )
