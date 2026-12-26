@@ -489,7 +489,7 @@ private class NexusEvolutionEngine {
     }
 
     private fun extractStatements(content: String): List<String> =
-        Regex("(?m)^\\d+\\.\\s*(.+)$").findAll(content).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.distinct()
+        Regex("(?m)^\\d+\\.\\s*(.+)$").findAll(content).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.distinct().toList()
 
     private fun extractScores(content: String): List<Double> =
         Regex("(?m)^Bewertung:\\s*([0-9]+(?:\\.[0-9]+)?)").findAll(content).mapNotNull { it.groupValues[1].toDoubleOrNull() }.toList()
