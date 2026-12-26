@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -1515,7 +1516,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("NEXUS ∞", color = cyan, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("CORE 2.5 + LIVING MEMORY 2.2 • EXPERIMENT ENGINE 1.1 • RULE SANDBOX 1.0", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
+                Text("CORE 3.1 • KOMPAKTE OBERFLÄCHE • LOKALER PROTOTYP", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
 
                 NexusPanel("SYSTEMSTATUS") {
                     Text(status, color = cyan, fontWeight = FontWeight.SemiBold)
@@ -2537,7 +2538,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 2.5 • HYPOTHESENREGISTER • RULE SANDBOX 1.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 3.1 • KONSOLIDIERUNGSPHASE • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
@@ -2545,6 +2546,13 @@ private fun NexusIntegratedApp(appContext: Context) {
 
 @Composable
 private fun NexusPanel(title: String, content: @Composable ColumnScope.() -> Unit) {
+    var expanded by remember(title) {
+        mutableStateOf(
+            title == "SYSTEMSTATUS" ||
+            title == "AUFGABE FÜR NEXUS" ||
+            title.startsWith("NEXUS CORE 3.0")
+        )
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF142033))
@@ -2553,8 +2561,17 @@ private fun NexusPanel(title: String, content: @Composable ColumnScope.() -> Uni
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            Text(title, color = Color(0xFF55E6F2), fontWeight = FontWeight.Bold)
-            content()
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(title, color = Color(0xFF55E6F2), fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f))
+                Text(if (expanded) "−" else "+", color = Color(0xFF55E6F2),
+                    fontWeight = FontWeight.Bold)
+            }
+            if (expanded) content()
         }
     }
 }
