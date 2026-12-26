@@ -204,6 +204,107 @@ private data class NexusIntegrityTestResult(
     val detail: String
 )
 
+private data class NexusStrategyCandidate(
+    val id: String,
+    val label: String,
+    val signalWeight: Double,
+    val noiseWeight: Double,
+    val threshold: Double
+)
+
+private data class NexusStrategyScore(
+    val candidate: NexusStrategyCandidate,
+    val developmentCorrect: Int,
+    val developmentTotal: Int,
+    val holdoutCorrect: Int,
+    val holdoutTotal: Int
+) {
+    val developmentAccuracy: Double
+        get() = if (developmentTotal == 0) 0.0 else developmentCorrect.toDouble() / developmentTotal
+    val holdoutAccuracy: Double
+        get() = if (holdoutTotal == 0) 0.0 else holdoutCorrect.toDouble() / holdoutTotal
+}
+
+private data class NexusEvolutionBenchmarkReport(
+    val timestamp: Long,
+    val developmentSeed: Long,
+    val holdoutSeed: Long,
+    val scores: List<NexusStrategyScore>,
+    val selectedCandidateId: String,
+    val baselineCandidateId: String,
+    val note: String
+)
+
+private data class NexusSyntheticCase(
+    val signal: Double,
+    val noise: Double,
+    val target: Boolean
+)
+
+private const val NEXUS_EVOLUTION_MAX_CANDIDATES = 8
+private const val NEXUS_EVOLUTION_DATASET_SIZE = 512
+
+private fun nexusGenerateSyntheticDataset(seed: Long, size: Int): List<NexusSyntheticCase> {
+    val random = Random(seed)
+    return List(size.coerceIn(1, 5000)) {
+        val signal = random.nextDouble()
+        val noise = random.nextDouble()
+        // Synthetic target rule, intentionally explicit and not a claim about real-world truth.
+        val target = (0.75 * signal + 0.25 * noise) >= 0.5
+        NexusSyntheticCase(signal, noise, target)
+    }
+}
+
+private fun nexusPredict(candidate: NexusStrategyCandidate, sample: NexusSyntheticCase): Boolean =
+    candidate.signalWeight * sample.signal + candidate.noiseWeight * sample.noise >= candidate.threshold
+
+private fun nexusScoreCandidate(
+    candidate: NexusStrategyCandidate,
+    development: List<NexusSyntheticCase>,
+    holdout: List<NexusSyntheticCase>
+): NexusStrategyScore {
+    val developmentCorrect = development.count { nexusPredict(candidate, it) == it.target }
+    val holdoutCorrect = holdout.count { nexusPredict(candidate, it) == it.target }
+    return NexusStrategyScore(candidate, developmentCorrect, development.size, holdoutCorrect, holdout.size)
+}
+
+private fun nexusGenerateStrategyCandidates(): List<NexusStrategyCandidate> = listOf(
+    NexusStrategyCandidate("baseline", "Baseline: Signal pur", 1.0, 0.0, 0.5),
+    NexusStrategyCandidate("balanced", "Kandidat: Signal + Rauschen gewichtet", 0.75, 0.25, 0.5),
+    NexusStrategyCandidate("signal_strong", "Kandidat: starkes Signal", 1.5, 0.0, 0.75),
+    NexusStrategyCandidate("noise_sensitive", "Kandidat: rauschsensitiv", 0.5, 0.5, 0.5),
+    NexusStrategyCandidate("noise_negative", "Kandidat: negatives Rauschen", 1.0, -0.25, 0.5)
+).take(NEXUS_EVOLUTION_MAX_CANDIDATES)
+
+private fun nexusRunEvolutionBenchmark(
+    developmentSeed: Long = 730201L,
+    holdoutSeed: Long = 930207L
+): NexusEvolutionBenchmarkReport {
+    val candidates = nexusGenerateStrategyCandidates()
+    val development = nexusGenerateSyntheticDataset(developmentSeed, NEXUS_EVOLUTION_DATASET_SIZE)
+    val holdout = nexusGenerateSyntheticDataset(holdoutSeed, NEXUS_EVOLUTION_DATASET_SIZE)
+    val developmentScores = candidates.map { candidate ->
+        val correct = development.count { nexusPredict(candidate, it) == it.target }
+        NexusStrategyScore(candidate, correct, development.size, 0, 0)
+    }
+    val selected = developmentScores.sortedWith(
+        compareByDescending<NexusStrategyScore> { it.developmentAccuracy }
+            .thenBy { it.candidate.id }
+    ).first()
+    val baseline = candidates.first { it.id == "baseline" }
+    val evaluated = listOf(baseline, selected.candidate).distinctBy { it.id }
+        .map { nexusScoreCandidate(it, development, holdout) }
+    return NexusEvolutionBenchmarkReport(
+        timestamp = System.currentTimeMillis(),
+        developmentSeed = developmentSeed,
+        holdoutSeed = holdoutSeed,
+        scores = evaluated,
+        selectedCandidateId = selected.candidate.id,
+        baselineCandidateId = baseline.id,
+        note = "Synthetische Demonstration: Kandidatenraum und Zielregel sind fest im Code definiert. Holdout wird erst nach Auswahl ausgewertet."
+    )
+}
+
 private data class NexusEvidenceReviewEvent(
     val id: String, val entryId: String, val timestamp: Long,
     val previousStatus: String, val newStatus: String,
@@ -1233,6 +1334,32 @@ private fun runNexusIntegrityTests(memory: NexusLivingMemory): List<NexusIntegri
             damageControl.testOnlyErrors >= damageControl.controlOnlyErrors,
         "Der vorprogrammierte Schadensfall darf im synthetischen Modell nicht weniger Testfehler als Kontrollfehler erzeugen.")
 
+    val strategyCandidates = nexusGenerateStrategyCandidates()
+    val strategyRunA = nexusRunEvolutionBenchmark(730201L, 930207L)
+    val strategyRunB = nexusRunEvolutionBenchmark(730201L, 930207L)
+    check("Evolutionskandidaten im erlaubten Parameterraum",
+        strategyCandidates.isNotEmpty() &&
+            strategyCandidates.size <= NEXUS_EVOLUTION_MAX_CANDIDATES &&
+            strategyCandidates.all {
+                it.signalWeight in -2.0..2.0 &&
+                    it.noiseWeight in -2.0..2.0 &&
+                    it.threshold in 0.0..1.0
+            } &&
+            strategyCandidates.map { it.id }.distinct().size == strategyCandidates.size,
+        "Kandidaten: ${strategyCandidates.size}; Gewichte und Schwellen müssen innerhalb fester Grenzen liegen.")
+    check("Evolution: reproduzierbare Auswahl",
+        strategyRunA.selectedCandidateId == strategyRunB.selectedCandidateId &&
+            strategyRunA.scores.map { it.developmentCorrect to it.holdoutCorrect } ==
+            strategyRunB.scores.map { it.developmentCorrect to it.holdoutCorrect },
+        "Gleiche Entwicklungs- und Holdout-Seeds müssen dieselbe Kandidatenauswahl und Trefferzahlen liefern.")
+    val selectedScore = strategyRunA.scores.firstOrNull { it.candidate.id == strategyRunA.selectedCandidateId }
+    val baselineScore = strategyRunA.scores.firstOrNull { it.candidate.id == strategyRunA.baselineCandidateId }
+    check("Evolution: Holdout-Vergleich gegen Baseline",
+        selectedScore != null && baselineScore != null &&
+            selectedScore.holdoutTotal == NEXUS_EVOLUTION_DATASET_SIZE &&
+            baselineScore.holdoutTotal == NEXUS_EVOLUTION_DATASET_SIZE,
+        "Ausgewählter Kandidat und Baseline müssen nach der Auswahl auf demselben getrennten Holdout-Satz bewertet werden.")
+
     val entries = memory.load()
     val validReviewStatuses = setOf("UNGEPRUEFT", "UNENTSCHIEDEN", "VORLAEUFIG_GESTUETZT", "WIDERLEGT")
     val distinctEntryIds = entries.map { it.id }.distinct().size
@@ -1317,6 +1444,7 @@ private fun NexusIntegratedApp(appContext: Context) {
     var evidenceReferenceInput by remember { mutableStateOf("") }
     var evidenceReviewStatus by remember { mutableStateOf("UNGEPRUEFT") }
     var integrityTestResults by remember { mutableStateOf<List<NexusIntegrityTestResult>>(emptyList()) }
+    var evolutionBenchmarkReport by remember { mutableStateOf<NexusEvolutionBenchmarkReport?>(null) }
 
     val cyan = Color(0xFF55E6F2)
     val background = Color(0xFF080D17)
@@ -2294,6 +2422,77 @@ private fun NexusIntegratedApp(appContext: Context) {
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("TESTBERICHT KOPIEREN") }
+                    }
+                }
+
+                NexusPanel("NEXUS CORE 3.0 — STRATEGIE-EVOLUTION (PHASE B)") {
+                    Text(
+                        "NEXUS erzeugt mehrere begrenzte Strategie-Kandidaten, wählt anhand eines Entwicklungsdatensatzes einen Kandidaten und vergleicht ihn anschließend mit der Baseline auf einem getrennten Holdout-Datensatz. Nur deklarative Zahlenparameter; keine Codeausführung und keine automatische Übernahme.",
+                        color = Color.LightGray
+                    )
+                    Text(
+                        "Kandidatenlimit: $NEXUS_EVOLUTION_MAX_CANDIDATES • Fälle je Datensatz: $NEXUS_EVOLUTION_DATASET_SIZE • getrennte Seeds",
+                        color = cyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Button(
+                        onClick = {
+                            evolutionBenchmarkReport = nexusRunEvolutionBenchmark()
+                            val report = evolutionBenchmarkReport!!
+                            val winner = report.scores.firstOrNull { it.candidate.id == report.selectedCandidateId }
+                            val baseline = report.scores.firstOrNull { it.candidate.id == report.baselineCandidateId }
+                            status = "EVOLUTIONS-BENCHMARK ABGESCHLOSSEN — AUSWAHL: ${winner?.candidate?.id ?: "UNBEKANNT"}"
+                            if (winner != null && baseline != null) {
+                                latestAnswer = "CORE 3.0: ${winner.candidate.label}; Entwicklung ${String.format(Locale.GERMANY, "%.1f", winner.developmentAccuracy * 100)}%, Holdout ${String.format(Locale.GERMANY, "%.1f", winner.holdoutAccuracy * 100)}%; Baseline-Holdout ${String.format(Locale.GERMANY, "%.1f", baseline.holdoutAccuracy * 100)}%. Synthetische Demonstration, keine reale Leistungs- oder Wahrheitsbestätigung."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("STRATEGIE-EVOLUTION STARTEN") }
+                    val report = evolutionBenchmarkReport
+                    if (report != null) {
+                        val winner = report.scores.firstOrNull { it.candidate.id == report.selectedCandidateId }
+                        val baseline = report.scores.firstOrNull { it.candidate.id == report.baselineCandidateId }
+                        Text("ERGEBNIS • Auswahl anhand Entwicklungssatz", color = Color(0xFF76E6A5), fontWeight = FontWeight.Bold)
+                        Text("Ausgewählter Kandidat: ${winner?.candidate?.label ?: "nicht verfügbar"}", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        report.scores.forEach { score ->
+                            Text(
+                                "${score.candidate.label} • Entwicklung: ${score.developmentCorrect}/${score.developmentTotal} (${String.format(Locale.GERMANY, "%.1f", score.developmentAccuracy * 100)}%) • Holdout: ${score.holdoutCorrect}/${score.holdoutTotal} (${String.format(Locale.GERMANY, "%.1f", score.holdoutAccuracy * 100)}%)",
+                                color = Color.LightGray,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (winner != null && baseline != null) {
+                            val difference = (winner.holdoutAccuracy - baseline.holdoutAccuracy) * 100.0
+                            Text(
+                                "Holdout-Differenz zum Ausgangssystem: ${String.format(Locale.GERMANY, "%+.2f", difference)} Prozentpunkte",
+                                color = if (difference > 0.0) Color(0xFF76E6A5) else Color(0xFFFFC875),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text("Seeds: Entwicklung ${report.developmentSeed} • Holdout ${report.holdoutSeed}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        Text(report.note, color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(
+                            onClick = {
+                                val reportText = buildString {
+                                    appendLine("NEXUS CORE 3.0 — STRATEGIE-EVOLUTION")
+                                    appendLine("Zeit: " + SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY).format(Date(report.timestamp)))
+                                    appendLine("Auswahl: ${report.selectedCandidateId} • Baseline: ${report.baselineCandidateId}")
+                                    appendLine("Development seed: ${report.developmentSeed} • Holdout seed: ${report.holdoutSeed}")
+                                    report.scores.forEach { score ->
+                                        appendLine("${score.candidate.id} | ${score.candidate.label}")
+                                        appendLine("Parameter: signal=${score.candidate.signalWeight}, noise=${score.candidate.noiseWeight}, threshold=${score.candidate.threshold}")
+                                        appendLine("Development: ${score.developmentCorrect}/${score.developmentTotal}")
+                                        appendLine("Holdout: ${score.holdoutCorrect}/${score.holdoutTotal}")
+                                    }
+                                    appendLine(report.note)
+                                    appendLine("Keine automatische Übernahme. Synthetische Testdaten sind kein empirischer Nachweis.")
+                                }
+                                val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS CORE 3.0 Evolutionsbericht", reportText))
+                                Toast.makeText(appContext, "Evolutionsbericht kopiert", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("EVOLUTIONSBERICHT KOPIEREN") }
                     }
                 }
 
