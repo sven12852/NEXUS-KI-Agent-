@@ -1,6 +1,9 @@
 package com.nexus.infinity
 
 import android.content.Context
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
@@ -312,8 +315,185 @@ private data class NexusEvidenceReviewEvent(
     val method: String, val reference: String, val entryVersion: Int
 )
 
+
+private data class NexusArchivedExperience(
+    val archiveId: Long,
+    val entryId: String,
+    val archiveVersion: Int,
+    val recordedAt: Long,
+    val reason: String,
+    val entry: NexusMemoryEntry
+)
+
+/**
+ * Append-only archive. There is deliberately no update/delete API.
+ * Every snapshot is stored as a separate SQLite row; the active 300-item
+ * SharedPreferences index remains a cache, not the source of historical truth.
+ */
+private class NexusExperienceArchive(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, "nexus_experience_archive_v1.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE experience_versions (" +
+                "archive_id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "entry_id TEXT NOT NULL, archive_version INTEGER NOT NULL, " +
+                "recorded_at INTEGER NOT NULL, reason TEXT NOT NULL, snapshot TEXT NOT NULL, " +
+                "UNIQUE(entry_id, archive_version))"
+        )
+        db.execSQL("CREATE INDEX idx_experience_entry ON experience_versions(entry_id, archive_version)")
+        db.execSQL("CREATE INDEX idx_experience_time ON experience_versions(recorded_at)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { }
+
+    private fun encode(entry: NexusMemoryEntry): String {
+        val concepts = JSONArray()
+        entry.concepts.forEach { concepts.put(it) }
+        val parents = JSONArray()
+        entry.parentIds.forEach { parents.put(it) }
+        return JSONObject()
+            .put("id", entry.id).put("timestamp", entry.timestamp)
+            .put("type", entry.type).put("title", entry.title)
+            .put("content", entry.content).put("concepts", concepts)
+            .put("version", entry.version).put("layer", entry.layer)
+            .put("status", entry.status).put("confidence", entry.confidence)
+            .put("source", entry.source).put("parentIds", parents)
+            .put("updatedAt", entry.updatedAt)
+            .put("evidenceType", entry.evidenceType)
+            .put("evidenceMethod", entry.evidenceMethod)
+            .put("evidenceReference", entry.evidenceReference)
+            .put("reviewStatus", entry.reviewStatus).toString()
+    }
+
+    private fun decode(raw: String): NexusMemoryEntry {
+        val obj = JSONObject(raw)
+        val conceptsArray = obj.optJSONArray("concepts") ?: JSONArray()
+        val concepts = buildList {
+            for (i in 0 until conceptsArray.length()) {
+                val value = conceptsArray.optString(i)
+                if (value.isNotBlank()) add(value)
+            }
+        }
+        val parentsArray = obj.optJSONArray("parentIds") ?: JSONArray()
+        val parents = buildList {
+            for (i in 0 until parentsArray.length()) {
+                val value = parentsArray.optString(i)
+                if (value.isNotBlank()) add(value)
+            }
+        }
+        val stamp = obj.optLong("timestamp", System.currentTimeMillis())
+        val kind = obj.optString("type", "ERFAHRUNG")
+        val source = obj.optString("source", "LEGACY_MIGRATION")
+        return NexusMemoryEntry(
+            id = obj.optString("id"), timestamp = stamp, type = kind,
+            title = obj.optString("title"), content = obj.optString("content"),
+            concepts = concepts, version = obj.optInt("version", 1),
+            layer = obj.optString("layer", "EXPERIENCE"),
+            status = obj.optString("status", "ACTIVE"),
+            confidence = obj.optDouble("confidence", 0.5).coerceIn(0.0, 1.0),
+            source = source, parentIds = parents,
+            updatedAt = obj.optLong("updatedAt", stamp),
+            evidenceType = obj.optString("evidenceType", "UNKLAR"),
+            evidenceMethod = obj.optString("evidenceMethod", "NICHT_DOKUMENTIERT"),
+            evidenceReference = obj.optString("evidenceReference", ""),
+            reviewStatus = obj.optString("reviewStatus", "UNGEPRUEFT")
+        )
+    }
+
+    @Synchronized fun append(entry: NexusMemoryEntry, reason: String): Int {
+        val db = writableDatabase
+        val cursor = db.rawQuery(
+            "SELECT COALESCE(MAX(archive_version), 0) FROM experience_versions WHERE entry_id = ?",
+            arrayOf(entry.id)
+        )
+        val nextVersion = try { if (cursor.moveToFirst()) cursor.getInt(0) + 1 else 1 }
+            finally { cursor.close() }
+        val values = ContentValues().apply {
+            put("entry_id", entry.id)
+            put("archive_version", nextVersion)
+            put("recorded_at", System.currentTimeMillis())
+            put("reason", reason.take(300))
+            put("snapshot", encode(entry))
+        }
+        db.insertOrThrow("experience_versions", null, values)
+        return nextVersion
+    }
+
+    @Synchronized fun importLegacyOnce(entries: List<NexusMemoryEntry>, prefs: android.content.SharedPreferences) {
+        if (prefs.getBoolean("experience_archive_legacy_import_v1", false)) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            entries.asReversed().forEach { entry ->
+                val exists = db.rawQuery(
+                    "SELECT 1 FROM experience_versions WHERE entry_id = ? LIMIT 1",
+                    arrayOf(entry.id)
+                ).use { it.moveToFirst() }
+                if (!exists) {
+                    val values = ContentValues().apply {
+                        put("entry_id", entry.id)
+                        put("archive_version", 1)
+                        put("recorded_at", entry.timestamp)
+                        put("reason", "IMPORT_ALTBESTAND")
+                        put("snapshot", encode(entry))
+                    }
+                    db.insertOrThrow("experience_versions", null, values)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        prefs.edit().putBoolean("experience_archive_legacy_import_v1", true).commit()
+    }
+
+    @Synchronized fun loadLatest(limit: Int = 5000): List<NexusArchivedExperience> {
+        val result = mutableListOf<NexusArchivedExperience>()
+        readableDatabase.rawQuery(
+            "SELECT archive_id, entry_id, archive_version, recorded_at, reason, snapshot " +
+                "FROM experience_versions ORDER BY recorded_at DESC, archive_id DESC LIMIT ?",
+            arrayOf(limit.coerceIn(1, 20000).toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                try {
+                    result.add(NexusArchivedExperience(
+                        cursor.getLong(0), cursor.getString(1), cursor.getInt(2),
+                        cursor.getLong(3), cursor.getString(4), decode(cursor.getString(5))
+                    ))
+                } catch (_: Exception) { /* one damaged snapshot must not hide other history */ }
+            }
+        }
+        return result
+    }
+
+    @Synchronized fun count(): Long {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM experience_versions", null).use {
+            return if (it.moveToFirst()) it.getLong(0) else 0L
+        }
+    }
+
+    @Synchronized fun versionsFor(entryId: String, limit: Int = 50): List<NexusArchivedExperience> {
+        val result = mutableListOf<NexusArchivedExperience>()
+        readableDatabase.rawQuery(
+            "SELECT archive_id, entry_id, archive_version, recorded_at, reason, snapshot " +
+                "FROM experience_versions WHERE entry_id = ? ORDER BY archive_version DESC LIMIT ?",
+            arrayOf(entryId, limit.coerceIn(1, 500).toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                try {
+                    result.add(NexusArchivedExperience(
+                        cursor.getLong(0), cursor.getString(1), cursor.getInt(2),
+                        cursor.getLong(3), cursor.getString(4), decode(cursor.getString(5))
+                    ))
+                } catch (_: Exception) { }
+            }
+        }
+        return result
+    }
+}
+
 private class NexusLivingMemory(context: Context) {
     private val prefs = context.getSharedPreferences(NEXUS_PREFS, Context.MODE_PRIVATE)
+    private val experienceArchive = NexusExperienceArchive(context)
     private val relationKey = "relations_v1"
     private val eventKey = "evolution_events_v1"
     private val experimentKey = "experiments_v1"
@@ -324,7 +504,15 @@ private class NexusLivingMemory(context: Context) {
     private val relationLimit = 2000
     private val eventLimit = 500
 
-    init { migrateLegacyEntries() }
+    init {
+        migrateLegacyEntries()
+        experienceArchive.importLegacyOnce(load(), prefs)
+    }
+
+    fun archivedExperienceCount(): Long = experienceArchive.count()
+
+    fun archivedVersions(entryId: String): List<NexusArchivedExperience> =
+        experienceArchive.versionsFor(entryId)
 
     private fun isIndependentMemorySource(source: String): Boolean =
         source in setOf("OPENAI_API", "USER_NOTE", "EXTERNAL_OBSERVATION", "EXPERIMENT_RESULT")
@@ -494,6 +682,7 @@ private class NexusLivingMemory(context: Context) {
             updatedAt = now,
             version = target.version + 1
         )
+        experienceArchive.append(updated, "MANUELLE_BELEGPRUEFUNG")
         writeEntries(current.map { if (it.id == entryId) updated else it })
         appendEvidenceReviewEvent(NexusEvidenceReviewEvent(
             id = UUID.randomUUID().toString(),
@@ -510,6 +699,7 @@ private class NexusLivingMemory(context: Context) {
 
     @Synchronized fun save(entry: NexusMemoryEntry) {
         val oldEntries = load()
+        experienceArchive.append(entry, "NEUE_ERFAHRUNG")
         val existingRelations = loadRelations()
         val additions = mutableListOf<NexusMemoryRelation>()
         if (isIndependentMemorySource(entry.source)) {
@@ -772,26 +962,29 @@ private class NexusLivingMemory(context: Context) {
         prefs.edit().putString(proposalKey, array.toString()).apply()
     }
 
-    fun clear() {
-        prefs.edit().remove(NEXUS_ENTRIES).remove(relationKey).remove(eventKey)
-            .remove(experimentKey).remove(hypothesisKey).remove(proposalKey).apply()
-    }
+    // Deliberately no destructive clear operation: historical experiences are append-only.
 
     fun nextVersion(title: String): Int =
         (load().filter { it.title.equals(title, true) }.maxOfOrNull { it.version } ?: 0) + 1
 
     fun relevant(query: String, limit: Int = 10): List<NexusMemoryEntry> {
-        val all = load()
         val queryConcepts = nexusExtractConcepts(query).map { it.lowercase(Locale.ROOT) }.toSet()
         if (queryConcepts.isEmpty()) return emptyList()
-        val direct = all.map { entry ->
+        // Search the archive, not only the 300-item active cache. Older versions remain eligible.
+        val archived = experienceArchive.loadLatest(10000).map { it.entry }
+        val combined = (archived + load()).distinctBy {
+            it.id + "|" + it.version + "|" + it.updatedAt + "|" + it.content.hashCode()
+        }
+        val direct = combined.map { entry ->
             val overlap = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet().intersect(queryConcepts).size
             val days = ((System.currentTimeMillis() - entry.timestamp).coerceAtLeast(0L) / 86_400_000L).toDouble()
-            entry to (overlap * 10.0 + 1.0 / (1.0 + days / 30.0))
+            val historicalBonus = if (entry.version < (combined.filter { it.id == entry.id }.maxOfOrNull { it.version } ?: entry.version)) 0.35 else 0.0
+            entry to (overlap * 10.0 + 1.0 / (1.0 + days / 30.0) + historicalBonus)
         }.filter { it.second > 1.0 }.sortedByDescending { it.second }
         val selected = direct.take(limit).map { it.first }.toMutableList()
         val ids = selected.map { it.id }.toMutableSet()
-        val independentIds = all.filter { isIndependentMemorySource(it.source) }.map { it.id }.toSet()
+        val active = load()
+        val independentIds = active.filter { isIndependentMemorySource(it.source) }.map { it.id }.toSet()
         val linkedIds = loadRelations()
             .filter { it.type == "THEMATIC_SIMILARITY" && it.strength >= 0.45 &&
                 it.fromId in independentIds && it.toId in independentIds &&
@@ -799,7 +992,7 @@ private class NexusLivingMemory(context: Context) {
             .sortedByDescending { it.strength }
             .take(limit * 2)
             .flatMap { listOf(it.fromId, it.toId) }.toSet()
-        all.filter { it.id in linkedIds && ids.add(it.id) }
+        active.filter { it.id in linkedIds && ids.add(it.id) }
             .take((limit / 2).coerceAtLeast(1)).forEach { selected.add(it) }
         return selected.take(limit)
     }
@@ -2528,17 +2721,19 @@ private fun NexusIntegratedApp(appContext: Context) {
                         }
                         Spacer(Modifier.height(4.dp))
                     }
-                    OutlinedButton(
-                        onClick = {
-                            memory.clear()
-                            refreshEntries()
-                            status = "LOKALES GEDÄCHTNIS GELEERT"
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
+                    Text(
+                        "UNVERLUSTBARES ERFAHRUNGSARCHIV: ${memory.archivedExperienceCount()} gespeicherte Versionen. Neue Erfahrungen und Korrekturen werden angehängt; frühere Versionen werden nicht überschrieben. Das Archiv ist vom 300-Einträge-Aktivindex getrennt.",
+                        color = Color(0xFF76E6A5),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Beim Abruf berücksichtigt NEXUS auch ältere archivierte Versionen. Die automatische Erkennung von Fehlern ist noch nicht zuverlässig; Fehler müssen inhaltlich beschrieben oder manuell markiert werden.",
+                        color = Color.LightGray,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
 
-                Text("NEXUS ∞ • CORE 3.1 • KONSOLIDIERUNGSPHASE • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 3.2 • UNVERLUSTBARES ERFAHRUNGSARCHIV • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
