@@ -155,6 +155,12 @@ private data class NexusMemoryEvent(
     val details: String, val timestamp: Long
 )
 
+private data class NexusIntegrityTestResult(
+    val name: String,
+    val passed: Boolean,
+    val detail: String
+)
+
 private data class NexusEvidenceReviewEvent(
     val id: String, val entryId: String, val timestamp: Long,
     val previousStatus: String, val newStatus: String,
@@ -290,7 +296,7 @@ private class NexusLivingMemory(context: Context) {
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
-                    if (obj.optString("entryId") != entryId) continue
+                    if (entryId.isNotBlank() && obj.optString("entryId") != entryId) continue
                     add(NexusEvidenceReviewEvent(
                         id = obj.optString("id"),
                         entryId = entryId,
@@ -1077,6 +1083,87 @@ private fun nexusExtractConcepts(text: String): List<String> {
         .toList()
 }
 
+private fun runNexusIntegrityTests(memory: NexusLivingMemory): List<NexusIntegrityTestResult> {
+    val results = mutableListOf<NexusIntegrityTestResult>()
+    fun check(name: String, passed: Boolean, detail: String) {
+        results.add(NexusIntegrityTestResult(name, passed, detail))
+    }
+
+    val stableA = nexusStableHypothesisId("Rückkopplung verändert gespeicherte Regeln")
+    val stableB = nexusStableHypothesisId("RÜCKKOPPLUNG verändert gespeicherte Regeln!")
+    check("Stabile Hypothesen-IDs", stableA == stableB,
+        "Groß-/Kleinschreibung und Satzzeichen dürfen die normalisierte ID nicht verändern.")
+
+    val sample = "Geprüfte Rückkopplung verändert gespeicherte Erfahrungen und veränderbare Regeln"
+    val selfSimilarity = nexusHypothesisTextSimilarity(sample, sample)
+    check("Ähnlichkeitsfunktion", selfSimilarity == 1.0,
+        "Identischer ausreichend langer Text muss 1,0 ergeben; gemessen: $selfSimilarity.")
+    val shortSimilarity = nexusHypothesisTextSimilarity("System und Regel", "System und Regel")
+    check("Kurztext-Schutz der Ähnlichkeit", shortSimilarity == 0.0,
+        "Zu kurze Texte dürfen nicht als Duplikat gelten; gemessen: $shortSimilarity.")
+
+    val coreInput = "Untersuche, wie Rückkopplung gespeicherte Erfahrungen und veränderbare Regeln beeinflusst."
+    val core = NexusIntegratedCore()
+    val firstRun = core.run(coreInput, emptyList(), NEXUS_CORE_MAX_DEPTH)
+    val secondRun = core.run(coreInput, emptyList(), NEXUS_CORE_MAX_DEPTH)
+    val firstSignature = firstRun.candidates.map { "${it.id}|${it.statement}|${it.generation}|${it.parentId}|${it.score}" }
+    val secondSignature = secondRun.candidates.map { "${it.id}|${it.statement}|${it.generation}|${it.parentId}|${it.score}" }
+    check("Reproduzierbarkeit des CORE-Laufs", firstSignature == secondSignature,
+        "Zwei Läufe mit identischer Eingabe und leerem Gedächtnis müssen dieselbe Kandidatenfolge erzeugen.")
+    check("Rekursionsgrenze", firstRun.depthReached <= NEXUS_CORE_MAX_DEPTH && NEXUS_CORE_MAX_DEPTH == 3,
+        "Erreichte Generation: ${firstRun.depthReached}; Obergrenze: $NEXUS_CORE_MAX_DEPTH.")
+    val candidateById = firstRun.candidates.associateBy { it.id }
+    val lineageValid = firstRun.candidates.filter { it.generation > 1 }.all { child ->
+        val parent = child.parentId?.let { candidateById[it] }
+        parent != null && parent.generation == child.generation - 1
+    }
+    check("Rekursions-Abstammung", lineageValid,
+        "Folge-Kandidaten: ${firstRun.candidates.count { it.generation > 1 }}; Eltern müssen aus der direkten Vorstufe stammen.")
+    check("Stabilitäts-/Destabilitäts-Kontrast", firstRun.contrastCount > 0,
+        "Der eingebaute Rückkopplungs-Testfall benötigt mindestens ein vollständiges Kontrastpaar; erkannt: ${firstRun.contrastCount}.")
+
+    val entries = memory.load()
+    val validReviewStatuses = setOf("UNGEPRUEFT", "UNENTSCHIEDEN", "VORLAEUFIG_GESTUETZT", "WIDERLEGT")
+    val distinctEntryIds = entries.map { it.id }.distinct().size
+    check("Eindeutige Memory-IDs", distinctEntryIds == entries.size,
+        "Einträge: ${entries.size}; doppelte IDs: ${entries.size - distinctEntryIds}.")
+    check("Memory-Speichergrenze", entries.size <= NEXUS_MEMORY_LIMIT,
+        "Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT.")
+    check("Gültige Belegstatus", entries.all { it.reviewStatus in validReviewStatuses },
+        "Alle Einträge müssen einen der vier definierten manuellen Prüfstatus besitzen.")
+    check("Versions- und Metadatenintegrität",
+        entries.all { it.version >= 1 && it.evidenceType.isNotBlank() && it.evidenceMethod.isNotBlank() },
+        "Alle Einträge benötigen Version >= 1 sowie nichtleere Evidenztyp- und Methodenfelder.")
+
+    val hypotheses = memory.loadHypotheses()
+    val distinctHypothesisIds = hypotheses.map { it.id }.distinct().size
+    check("Hypothesenregister-Grenze und IDs",
+        hypotheses.size <= 500 && distinctHypothesisIds == hypotheses.size,
+        "Hypothesen: ${hypotheses.size} / 500; eindeutige IDs: $distinctHypothesisIds.")
+    check("Hypothesen-Generationen",
+        hypotheses.all { it.generation in 1..NEXUS_CORE_MAX_DEPTH && it.version >= 1 },
+        "Gespeicherte Hypothesen müssen Generation 1–$NEXUS_CORE_MAX_DEPTH und Version >= 1 besitzen.")
+
+    val experiments = memory.loadExperiments()
+    check("Experiment-Speichergrenze", experiments.size <= 100,
+        "Experimentprotokolle: ${experiments.size} / 100.")
+    val proposals = memory.loadRuleProposals()
+    check("Rule-Sandbox bleibt Vorschlagsmodus",
+        proposals.size <= 200 && proposals.all { it.status == "PROPOSED_ONLY" },
+        "Regelvorschläge: ${proposals.size} / 200; alle müssen PROPOSED_ONLY bleiben.")
+
+    val history = memory.loadEvidenceReviewHistory("")
+    check("Prüfprotokoll-Grenze und Statuswerte",
+        history.size <= 500 && history.all {
+            it.newStatus in validReviewStatuses && it.previousStatus in validReviewStatuses && it.entryVersion >= 1
+        },
+        "Prüfereignisse: ${history.size} / 500; Statuswechsel und Versionen werden geprüft.")
+    check("Legacy-Speicherschlüssel", NEXUS_ENTRIES == "entries",
+        "Der bisherige SharedPreferences-Schlüssel bleibt unverändert.")
+
+    return results
+}
+
 @Composable
 private fun NexusIntegratedApp(appContext: Context) {
     val memory = remember { NexusLivingMemory(appContext) }
@@ -1116,6 +1203,7 @@ private fun NexusIntegratedApp(appContext: Context) {
     var evidenceMethodInput by remember { mutableStateOf("") }
     var evidenceReferenceInput by remember { mutableStateOf("") }
     var evidenceReviewStatus by remember { mutableStateOf("UNGEPRUEFT") }
+    var integrityTestResults by remember { mutableStateOf<List<NexusIntegrityTestResult>>(emptyList()) }
 
     val cyan = Color(0xFF55E6F2)
     val background = Color(0xFF080D17)
@@ -1843,6 +1931,52 @@ private fun NexusIntegratedApp(appContext: Context) {
                         ) {
                             Text(entry.title.take(72) + " • " + entry.reviewStatus, maxLines = 2)
                         }
+                    }
+                }
+
+                NexusPanel("CORE 2.5 — INTEGRITÄTS- UND TESTSYSTEM") {
+                    Text("Der Testlauf prüft reproduzierbare Kernlogik und den gespeicherten Datenbestand. Er verändert keine Einträge, Hypothesen, Experimente oder Regelvorschläge.", color = Color.LightGray)
+                    Button(
+                        onClick = {
+                            integrityTestResults = runNexusIntegrityTests(memory)
+                            val passed = integrityTestResults.count { it.passed }
+                            status = "INTEGRITÄTSTEST ABGESCHLOSSEN: $passed / ${integrityTestResults.size} BESTANDEN"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("INTEGRITÄTSTESTS AUSFÜHREN") }
+                    if (integrityTestResults.isNotEmpty()) {
+                        val passed = integrityTestResults.count { it.passed }
+                        Text("ERGEBNIS: $passed / ${integrityTestResults.size} BESTANDEN",
+                            color = if (passed == integrityTestResults.size) Color(0xFF76E6A5) else Color(0xFFFFC875),
+                            fontWeight = FontWeight.Bold)
+                        integrityTestResults.forEach { result ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text((if (result.passed) "BESTANDEN • " else "FEHLER • ") + result.name,
+                                    color = if (result.passed) Color(0xFF76E6A5) else Color(0xFFFF8A80),
+                                    fontWeight = FontWeight.SemiBold)
+                                Text(result.detail, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val report = buildString {
+                                    appendLine("NEXUS CORE 2.5 — INTEGRITÄTSTEST")
+                                    appendLine("Zeitpunkt: " + SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY).format(Date()))
+                                    appendLine("Ergebnis: $passed / ${integrityTestResults.size} bestanden")
+                                    appendLine()
+                                    integrityTestResults.forEach { result ->
+                                        appendLine("${if (result.passed) "PASS" else "FAIL"} — ${result.name}")
+                                        appendLine(result.detail)
+                                        appendLine()
+                                    }
+                                    appendLine("Hinweis: Lokale Softwaretests sind kein wissenschaftlicher Wahrheitsnachweis.")
+                                }
+                                val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS CORE 2.5 Testbericht", report))
+                                Toast.makeText(appContext, "Testbericht kopiert", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("TESTBERICHT KOPIEREN") }
                     }
                 }
 
