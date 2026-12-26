@@ -92,7 +92,7 @@ private data class NexusRuleProposal(
 private fun nexusStableHypothesisId(statement: String): String {
     val normalized = statement.lowercase(Locale.ROOT)
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-    return "H-" + Integer.toHexString(normalized.hashCode()).uppercase(Locale.ROOT)
+    return "H-" + UUID.nameUUIDFromBytes(normalized.toByteArray(Charsets.UTF_8)).toString()
 }
 
 private data class NexusMemoryRelation(
