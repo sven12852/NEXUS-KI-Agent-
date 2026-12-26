@@ -49,6 +49,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Random
 import java.util.UUID
 
 private const val NEXUS_BRIDGE_URL =
@@ -95,6 +96,11 @@ private data class NexusExperimentRecord(
     val method: String, val dataSource: String, val outcome: String, val limitations: String
 )
 
+private data class NexusExperimentSimulation(
+    val id: String, val protocolId: String, val timestamp: Long, val scenario: String,
+    val sampleSize: Int, val controlErrors: Int, val testErrors: Int, val seed: Long
+)
+
 private data class NexusHypothesisRecord(
     val id: String, val statement: String, val version: Int, val parentId: String?,
     val generation: Int, val score: Double, val status: String,
@@ -139,6 +145,33 @@ private fun nexusHypothesisTextSimilarity(first: String, second: String): Double
     return if (union == 0) 0.0 else intersection.toDouble() / union.toDouble()
 }
 
+private fun runNexusExperimentSimulation(
+    protocolId: String, scenario: String, sampleSize: Int = 100
+): NexusExperimentSimulation {
+    val now = System.currentTimeMillis()
+    val seed = now xor protocolId.hashCode().toLong() xor scenario.hashCode().toLong()
+    val random = Random(seed)
+    var controlErrors = 0
+    var testErrors = 0
+    repeat(sampleSize) {
+        val difficulty = random.nextDouble()
+        val controlProbability = (0.12 + difficulty * 0.28).coerceIn(0.0, 1.0)
+        val effect = when (scenario) {
+            "HYPOTHETISCHER NUTZEN" -> -0.08
+            "HYPOTHETISCHER SCHADEN" -> 0.08
+            else -> 0.0
+        }
+        val testProbability = (controlProbability + effect).coerceIn(0.0, 1.0)
+        if (random.nextDouble() < controlProbability) controlErrors++
+        if (random.nextDouble() < testProbability) testErrors++
+    }
+    return NexusExperimentSimulation(
+        id = UUID.randomUUID().toString(), protocolId = protocolId, timestamp = now,
+        scenario = scenario, sampleSize = sampleSize, controlErrors = controlErrors,
+        testErrors = testErrors, seed = seed
+    )
+}
+
 private fun nexusStableHypothesisId(statement: String): String {
     val normalized = statement.lowercase(Locale.ROOT)
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
@@ -175,6 +208,7 @@ private class NexusLivingMemory(context: Context) {
     private val hypothesisKey = "hypotheses_v1"
     private val proposalKey = "rule_proposals_v1"
     private val evidenceReviewHistoryKey = "evidence_review_history_v1"
+    private val experimentSimulationKey = "experiment_simulation_results_v1"
     private val relationLimit = 2000
     private val eventLimit = 500
 
@@ -495,6 +529,36 @@ private class NexusLivingMemory(context: Context) {
                 .put("outcome", item.outcome).put("limitations", item.limitations))
         }
         prefs.edit().putString(experimentKey, array.toString()).apply()
+    }
+
+    @Synchronized fun loadExperimentSimulations(): List<NexusExperimentSimulation> {
+        val raw = prefs.getString(experimentSimulationKey, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    add(NexusExperimentSimulation(
+                        id = obj.optString("id"), protocolId = obj.optString("protocolId"),
+                        timestamp = obj.optLong("timestamp"), scenario = obj.optString("scenario"),
+                        sampleSize = obj.optInt("sampleSize"), controlErrors = obj.optInt("controlErrors"),
+                        testErrors = obj.optInt("testErrors"), seed = obj.optLong("seed")
+                    ))
+                }
+            }.sortedByDescending { it.timestamp }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    @Synchronized fun saveExperimentSimulation(result: NexusExperimentSimulation) {
+        val all = (listOf(result) + loadExperimentSimulations()).take(100)
+        val array = JSONArray()
+        all.reversed().forEach { item ->
+            array.put(JSONObject().put("id", item.id).put("protocolId", item.protocolId)
+                .put("timestamp", item.timestamp).put("scenario", item.scenario)
+                .put("sampleSize", item.sampleSize).put("controlErrors", item.controlErrors)
+                .put("testErrors", item.testErrors).put("seed", item.seed))
+        }
+        prefs.edit().putString(experimentSimulationKey, array.toString()).apply()
     }
 
     fun loadHypotheses(): List<NexusHypothesisRecord> {
@@ -1183,6 +1247,7 @@ private fun NexusIntegratedApp(appContext: Context) {
     var evolutionReport by remember { mutableStateOf<NexusEvolutionReport?>(null) }
     var depth by remember { mutableStateOf(2f) }
     var experiments by remember { mutableStateOf(memory.loadExperiments()) }
+    var experimentSimulations by remember { mutableStateOf(memory.loadExperimentSimulations()) }
     var hypotheses by remember { mutableStateOf(memory.loadHypotheses()) }
     var ruleProposals by remember { mutableStateOf(memory.loadRuleProposals()) }
     var proposalHypothesisId by remember { mutableStateOf("") }
@@ -1217,6 +1282,7 @@ private fun NexusIntegratedApp(appContext: Context) {
         evolutionEvents.clear()
         evolutionEvents.addAll(memory.loadEvents())
         experiments = memory.loadExperiments()
+        experimentSimulations = memory.loadExperimentSimulations()
         hypotheses = memory.loadHypotheses()
         ruleProposals = memory.loadRuleProposals()
     }
@@ -1604,7 +1670,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Text("Die Auswertung wird bei aktiviertem Auto-Speichern dauerhaft in Living Memory abgelegt. Wiederholung bedeutet noch keinen Wahrheitsnachweis.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                NexusPanel("EXPERIMENT ENGINE 1.1 — PRÜFPROTOKOLL") {
+                NexusPanel("EXPERIMENT ENGINE 1.2 — PROTOKOLL & SIMULATIONSSTART") {
                     Text(
                         "Hier werden Hypothesen in überprüfbare Versuche überführt. Nur tatsächlich erhobene Werte eintragen. Ein gespeicherter Datensatz ist noch keine unabhängige Bestätigung.",
                         color = Color.LightGray
@@ -1658,6 +1724,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("VERSUCHSPROTOKOLL SPEICHERN") }
                     Text("Gespeicherte Protokolle: ${experiments.size} / 100", color = cyan, fontWeight = FontWeight.Bold)
+                    Text("SIMULATIONSSTART: Wähle je Protokoll eine Annahme. Alle Varianten erzeugen ausschließlich künstliche Testdaten mit 100 Fällen; sie messen kein reales NEXUS-Verhalten.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
                     experiments.take(5).forEach { record ->
                         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2A40))) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1666,6 +1733,25 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 Text("Baseline: ${record.baseline.ifBlank { "nicht angegeben" }} • Test: ${record.testObservation.ifBlank { "nicht angegeben" }} • Vergleich: ${record.comparisonObservation.ifBlank { "nicht angegeben" }}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                                 Text("Methode: ${record.method} • Quelle: ${record.dataSource.ifBlank { "nicht angegeben" }}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                                 if (record.limitations.isNotBlank()) Text("Grenzen: ${record.limitations}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                Text("SIMULATION STARTEN", color = cyan, fontWeight = FontWeight.Bold)
+                                listOf("NEUTRAL", "HYPOTHETISCHER NUTZEN", "HYPOTHETISCHER SCHADEN").forEach { scenario ->
+                                    OutlinedButton(onClick = {
+                                        val result = runNexusExperimentSimulation(record.id, scenario)
+                                        memory.saveExperimentSimulation(result)
+                                        experimentSimulations = memory.loadExperimentSimulations()
+                                        status = "SIMULATION ABGESCHLOSSEN — KÜNSTLICHE DATEN, KEIN REALER BELEG"
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("START: $scenario") }
+                                }
+                                val latestSimulation = experimentSimulations.firstOrNull { it.protocolId == record.id }
+                                if (latestSimulation != null) {
+                                    val controlRate = latestSimulation.controlErrors * 100.0 / latestSimulation.sampleSize
+                                    val testRate = latestSimulation.testErrors * 100.0 / latestSimulation.sampleSize
+                                    Text("LETZTE SIMULATION • ${latestSimulation.scenario}", color = Color(0xFF76E6A5), fontWeight = FontWeight.Bold)
+                                    Text("Kontrollgruppe: ${latestSimulation.controlErrors}/${latestSimulation.sampleSize} Fehler (${String.format(Locale.GERMANY, "%.1f", controlRate)}%)", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                    Text("Testgruppe: ${latestSimulation.testErrors}/${latestSimulation.sampleSize} Fehler (${String.format(Locale.GERMANY, "%.1f", testRate)}%)", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                    Text("Seed: ${latestSimulation.seed} • ${SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY).format(Date(latestSimulation.timestamp))}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                                    Text("Künstliches Zufallsmodell mit angenommener Effektgröße; kein Messwert. Der Hypothesenstatus wird nicht verändert.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }
