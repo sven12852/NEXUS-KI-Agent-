@@ -1720,6 +1720,20 @@ private fun NexusIntegratedApp(appContext: Context) {
                 }
 
                 NexusPanel("BELEGPRÜFUNG — MANUELLE PROVENIENZ") {
+                    val evidenceTotal = entries.size
+                    val unreviewedCount = entries.count { it.reviewStatus == "UNGEPRUEFT" }
+                    val undecidedCount = entries.count { it.reviewStatus == "UNENTSCHIEDEN" }
+                    val provisionallySupportedCount = entries.count { it.reviewStatus == "VORLAEUFIG_GESTUETZT" }
+                    val refutedCount = entries.count { it.reviewStatus == "WIDERLEGT" }
+                    Text("BELEGSTATUS-ÜBERSICHT", color = cyan, fontWeight = FontWeight.Bold)
+                    Text("Gespeicherte Einträge: $evidenceTotal", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Ungeprüft: $unreviewedCount • Unentschieden: $undecidedCount", color = Color.LightGray)
+                    Text("Vorläufig gestützt: $provisionallySupportedCount • Widerlegt: $refutedCount", color = Color.LightGray)
+                    Text(
+                        "Die Zählung beschreibt nur dokumentierte manuelle Statuswerte. Sie ist weder eine automatische Qualitätsbewertung noch ein Wahrheits- oder Unabhängigkeitsnachweis.",
+                        color = Color(0xFFFFC875),
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     Text(
                         "Wähle einen gespeicherten Eintrag aus. Dokumentiere, wie er geprüft wurde und wo der Beleg zu finden ist. Der Status ist eine manuelle Einschätzung und keine automatische Wahrheitsprüfung.",
                         color = Color.LightGray
