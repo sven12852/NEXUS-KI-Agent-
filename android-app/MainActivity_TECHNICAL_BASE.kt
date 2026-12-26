@@ -488,12 +488,11 @@ private class NexusIntegratedCore(
         // Reserve two first-generation slots for paired stabilizing/destabilizing scenarios.
         // Scenario detection uses both canonical concepts and the original task text.
         // This prevents a lexicon variation from silently suppressing the contrast pair.
-        val hasFeedback = concepts.contains("Rückkopplung") ||
-            Regex("rückkopplung|rückmeldung", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        val hasExperience = concepts.contains("gespeicherte Erfahrung") || concepts.contains("Erinnerung") ||
-            Regex("gespeicherte[nr]? erfahrung|erinnerung", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        val hasRules = concepts.contains("veränderbare Regel") ||
-            Regex("veränderbare[nr]? regel|änderbare[nr]? regel", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        // Detect inflected German forms directly in the original task text.
+        // The lexicon is useful for candidate generation, but must not gate required scenario creation.
+        val hasFeedback = Regex("rückkoppl\\w*|rückmeld\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasExperience = Regex("gespeichert\\w*\\s+erfahr\\w*|erinner\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasRules = Regex("veränderbar\\w*\\s+regel\\w*|änderbar\\w*\\s+regel\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
         val scenariosApplicable = hasFeedback && hasExperience && hasRules && perGenerationLimit >= 2
         val reservedScenarioSlots = if (scenariosApplicable) 2 else 0
         val seedParents = mutableListOf<NexusCoreCandidate>()
