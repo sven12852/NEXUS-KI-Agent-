@@ -490,9 +490,13 @@ private class NexusIntegratedCore(
         // This prevents a lexicon variation from silently suppressing the contrast pair.
         // Detect inflected German forms directly in the original task text.
         // The lexicon is useful for candidate generation, but must not gate required scenario creation.
-        val hasFeedback = Regex("rückkoppl\\w*|rückmeld\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        val hasExperience = Regex("gespeichert\\w*\\s+erfahr\\w*|erinner\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        val hasRules = Regex("veränderbar\\w*\\s+regel\\w*|änderbar\\w*\\s+regel\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasFeedback = concepts.any { it.equals("Rückkopplung", true) } ||
+            Regex("rückkoppl\\w*|rückmeld\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasExperience = concepts.any {
+            it.equals("gespeicherte Erfahrung", true) || it.equals("Erinnerung", true)
+        } || Regex("gespeichert\\w*\\s+erfahr\\w*|erinner\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasRules = concepts.any { it.equals("veränderbare Regel", true) } ||
+            Regex("veränderbar\\w*\\s+regel\\w*|änderbar\\w*\\s+regel\\w*", RegexOption.IGNORE_CASE).containsMatchIn(text)
         val scenariosApplicable = hasFeedback && hasExperience && hasRules && perGenerationLimit >= 2
         val reservedScenarioSlots = if (scenariosApplicable) 2 else 0
         val seedParents = mutableListOf<NexusCoreCandidate>()
