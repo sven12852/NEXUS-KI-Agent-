@@ -420,32 +420,40 @@ private class NexusIntegratedCore(
             val rawScore = novelty * 0.30 + coherence * 0.30 + utility * 0.25 + robustness * 0.15
             val scoreBeforeConflict = (rawScore - specificityPenalty).coerceAtLeast(0.0)
             val score = if (explicitNegation) (scoreBeforeConflict - 30.0).coerceAtLeast(0.0) else scoreBeforeConflict
-            val causalPrerequisite = when (relation) {
-                "stabilisiert" -> "Eine Rückkopplung zu ${right} muss Abweichungen erfassen können"
+            val causalPrerequisite = when {
+                scenarioPolarity == "STABILIZING" -> "Gespeicherte Erfahrungen müssen vor ihrer Nutzung geprüft und als hinreichend zuverlässig eingestuft werden"
+                scenarioPolarity == "DESTABILIZING" -> "Gespeicherte Erfahrungen dürfen ungeprüft in Änderungen an veränderbaren Regeln einfließen"
+                relation == "stabilisiert" -> "Eine Rückkopplung zu ${right} muss Abweichungen erfassen können"
                 "destabilisiert" -> "${left} muss auf ${right} zurückwirken können und Fehler dürfen ungeprüft weitergegeben werden"
                 "ermöglicht" -> "${left} muss verfügbar sein und ein wirksamer Übertragungsweg zu ${right} bestehen"
                 "begrenzt" -> "Für ${right} muss eine wirksame Grenze oder knappe Ressource bestehen"
                 "verändert" -> "${left} muss den Zustand oder die Regeln von ${right} beeinflussen können"
                 else -> "Zwischen ${left} und ${right} muss eine wirksame Kopplung bestehen"
             }
-            val causalMechanism = when (relation) {
-                "stabilisiert" -> "Abweichungen von ${right} werden erkannt und durch korrigierende Rückkopplung verringert"
+            val causalMechanism = when {
+                scenarioPolarity == "STABILIZING" -> "Geprüfte Erfahrungen dienen als Evidenzbasis; Regeländerungen werden nur übernommen, wenn sie die beobachtete Fehlerquote im Vergleich zur bisherigen Regel senken"
+                scenarioPolarity == "DESTABILIZING" -> "Fehlerhafte oder verzerrte Erfahrungen verändern die Regel; die veränderte Regel beeinflusst spätere Rückkopplungen und kann denselben Fehler erneut verstärken"
+                relation == "stabilisiert" -> "Abweichungen von ${right} werden erkannt und durch korrigierende Rückkopplung verringert"
                 "destabilisiert" -> "Fehler in ${left} werden in ${right} zurückgespeist und können sich dadurch verstärken"
                 "ermöglicht" -> "${left} stellt eine Ressource, Information oder Handlungsmöglichkeit für ${right} bereit"
                 "begrenzt" -> "${left} schränkt verfügbare Zustände oder Handlungen von ${right} ein"
                 "verändert" -> "${left} verändert eine Zustandsgröße oder Regel von ${right}"
                 else -> "${left} wirkt über eine Kopplung auf den Zustand von ${right} ein"
             }
-            val causalEffect = when (relation) {
-                "ermöglicht" -> "${right} könnte unter diesen Bedingungen verfügbar oder ausführbar werden"
+            val causalEffect = when {
+                scenarioPolarity == "STABILIZING" -> "Die Zahl fehlerhafter Regeländerungen und die Abweichung zwischen Soll- und Ist-Ergebnis könnten sinken"
+                scenarioPolarity == "DESTABILIZING" -> "Fehler können sich über mehrere Regel- und Rückkopplungszyklen aufschaukeln; die Abweichung könnte zunehmen"
+                relation == "ermöglicht" -> "${right} könnte unter diesen Bedingungen verfügbar oder ausführbar werden"
                 "begrenzt" -> "Der Handlungsspielraum oder die Ausprägung von ${right} könnte abnehmen"
                 "stabilisiert" -> "Abweichungen in ${right} könnten kleiner oder seltener werden"
                 "destabilisiert" -> "Abweichungen in ${right} könnten größer oder häufiger werden"
                 "verändert" -> "Der Zustand oder die Ausprägung von ${right} könnte sich ändern"
                 else -> "Der Zustand von ${right} könnte sich abhängig von der Kopplungsstärke verschieben"
             }
-            val counterCondition = when (relation) {
-                "ermöglicht" -> "Der Übertragungsweg ist blockiert, ${left} fehlt oder ${right} besitzt keine Aufnahmefähigkeit"
+            val counterCondition = when {
+                scenarioPolarity == "STABILIZING" -> "Die Prüfung ist unzuverlässig oder die gemessene Verbesserung verschwindet in einem unabhängigen Wiederholungstest"
+                scenarioPolarity == "DESTABILIZING" -> "Unabhängige Validierung, Versionsvergleich und Rücknahme fehlerhafter Regeländerungen unterbrechen die Fehlerfortpflanzung"
+                relation == "ermöglicht" -> "Der Übertragungsweg ist blockiert, ${left} fehlt oder ${right} besitzt keine Aufnahmefähigkeit"
                 "begrenzt" -> "Redundanz, Reserven oder Ausgleichsmechanismen kompensieren die Begrenzung"
                 "stabilisiert" -> "Die Rückmeldung ist verzögert, falsch kalibriert oder korrigiert in die falsche Richtung"
                 "destabilisiert" -> "Filterung, Dämpfung oder rechtzeitige Korrektur unterbrechen die Fehlerverstärkung"
@@ -486,12 +494,14 @@ private class NexusIntegratedCore(
         val seedParents = mutableListOf<NexusCoreCandidate>()
 
         if (scenariosApplicable) {
-            addCandidate("Rückkopplung", "stabilisiert", "System", 1, null,
+            val stableScenario = addCandidate("Rückkopplung", "stabilisiert", "System", 1, null,
                 "Hypothese (stabilisierendes Szenario): Rückkopplung kann Fehler verringern, wenn gespeicherte Erfahrungen zuverlässig geprüft und zur Korrektur genutzt werden.",
                 "STABILIZING", "FEEDBACK_RULES")
-            addCandidate("Rückkopplung", "destabilisiert", "System", 1, null,
+            val destabilizingScenario = addCandidate("Rückkopplung", "destabilisiert", "System", 1, null,
                 "Hypothese (destabilisierendes Gegen-Szenario): Rückkopplung kann Fehler verstärken, wenn fehlerhafte Erfahrungen ungeprüft in veränderbare Regeln einfließen.",
                 "DESTABILIZING", "FEEDBACK_RULES")
+            if (stableScenario != null && stableScenario.score >= minimumScore) seedParents.add(stableScenario)
+            if (destabilizingScenario != null && destabilizingScenario.score >= minimumScore) seedParents.add(destabilizingScenario)
         }
 
         // Generation 1: candidate relations from task concepts; scenario slots remain protected.
@@ -512,6 +522,19 @@ private class NexusIntegratedCore(
         while (generation <= depthLimit && currentParents.isNotEmpty() && candidates.size < maxCandidates) {
             val nextParents = mutableListOf<NexusCoreCandidate>()
             for (parent in currentParents) {
+                if (parent.scenarioGroup == "FEEDBACK_RULES" && generation == 2) {
+                    val child = if (parent.scenarioPolarity == "STABILIZING") {
+                        addCandidate("Gespeicherte Erfahrung", "begrenzt", "veränderbare Regel", generation, parent,
+                            "Folgehypothese (stabilisierend): Geprüfte gespeicherte Erfahrungen begrenzen Regeländerungen auf Anpassungen mit nachgewiesenem Nutzen.",
+                            "STABILIZING", "FEEDBACK_RULES")
+                    } else {
+                        addCandidate("Gespeicherte Erfahrung", "verändert", "veränderbare Regel", generation, parent,
+                            "Folgehypothese (destabilisierend): Ungeprüfte gespeicherte Erfahrungen können veränderbare Regeln in eine fehlerhafte Richtung verschieben.",
+                            "DESTABILIZING", "FEEDBACK_RULES")
+                    }
+                    if (child != null && !child.conflict && child.score >= minimumScore) nextParents.add(child)
+                    continue
+                }
                 val bridge = bridges[(generation + candidates.size + parent.id.length) % bridges.size]
                 val relationIndex = (generation + parent.id.last().code) % relations.size
                 val first = addCandidate(parent.left, relations[relationIndex], bridge, generation, parent)
@@ -1029,7 +1052,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     }
                 }
 
-                NexusPanel("EVOLUTION ENGINE 1.1") {
+                NexusPanel("EVOLUTION ENGINE 1.2") {
                     val evolution = evolutionReport
                     if (evolution == null) {
                         Text("Noch keine Entwicklungszyklen verglichen. Starte zuerst einen lokalen CORE-Zyklus.", color = Color.LightGray)
@@ -1121,7 +1144,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("BERICHT IM GEDÄCHTNIS SPEICHERN") }
                 }
 
-                NexusPanel("LIVING MEMORY 1.1") {
+                NexusPanel("LIVING MEMORY 1.2") {
                     Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
                     Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Beziehungen: ${relations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
                     listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
@@ -1161,7 +1184,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 1.7 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 1.8 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
