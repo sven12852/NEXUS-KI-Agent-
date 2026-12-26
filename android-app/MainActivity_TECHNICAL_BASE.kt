@@ -1202,6 +1202,37 @@ private fun runNexusIntegrityTests(memory: NexusLivingMemory): List<NexusIntegri
     check("Stabilitäts-/Destabilitäts-Kontrast", firstRun.contrastCount > 0,
         "Der eingebaute Rückkopplungs-Testfall benötigt mindestens ein vollständiges Kontrastpaar; erkannt: ${firstRun.contrastCount}.")
 
+    // CORE 3.0 Phase A: known-control checks for the synthetic benchmark generator.
+    // These validate the simulator mechanics only; they are not evidence about real NEXUS behavior.
+    val benchmarkSeed = 314159265L
+    val neutralControl = runNexusExperimentSimulation("CORE3_BENCHMARK_CONTROL", "NEUTRAL", 1000, benchmarkSeed)
+    val neutralReplay = runNexusExperimentSimulation("CORE3_BENCHMARK_CONTROL", "NEUTRAL", 1000, benchmarkSeed)
+    check("Benchmark-Kontrolle: Neutralität",
+        neutralControl.pairedData &&
+            neutralControl.controlErrors == neutralControl.testErrors &&
+            neutralControl.controlOnlyErrors == 0 &&
+            neutralControl.testOnlyErrors == 0,
+        "Bei identischem Seed und neutraler Annahme müssen beide Gruppen identisch sein; nur Prüfung der synthetischen Engine.")
+    check("Benchmark-Kontrolle: Reproduzierbarkeit",
+        neutralControl.sampleSize == neutralReplay.sampleSize &&
+            neutralControl.controlErrors == neutralReplay.controlErrors &&
+            neutralControl.testErrors == neutralReplay.testErrors &&
+            neutralControl.controlOnlyErrors == neutralReplay.controlOnlyErrors &&
+            neutralControl.testOnlyErrors == neutralReplay.testOnlyErrors,
+        "Identische Eingaben und Seeds müssen identische Messwerte liefern; IDs und Zeitstempel sind ausgenommen.")
+    val benefitControl = runNexusExperimentSimulation("CORE3_BENCHMARK_CONTROL", "HYPOTHETISCHER NUTZEN", 1000, benchmarkSeed)
+    check("Benchmark-Kontrolle: bekannter Nutzen",
+        benefitControl.pairedData &&
+            benefitControl.testErrors <= benefitControl.controlErrors &&
+            benefitControl.controlOnlyErrors >= benefitControl.testOnlyErrors,
+        "Der vorprogrammierte Nutzenfall darf im synthetischen Modell nicht mehr Testfehler als Kontrollfehler erzeugen.")
+    val damageControl = runNexusExperimentSimulation("CORE3_BENCHMARK_CONTROL", "HYPOTHETISCHER SCHADEN", 1000, benchmarkSeed)
+    check("Benchmark-Kontrolle: bekannter Schaden",
+        damageControl.pairedData &&
+            damageControl.testErrors >= damageControl.controlErrors &&
+            damageControl.testOnlyErrors >= damageControl.controlOnlyErrors,
+        "Der vorprogrammierte Schadensfall darf im synthetischen Modell nicht weniger Testfehler als Kontrollfehler erzeugen.")
+
     val entries = memory.load()
     val validReviewStatuses = setOf("UNGEPRUEFT", "UNENTSCHIEDEN", "VORLAEUFIG_GESTUETZT", "WIDERLEGT")
     val distinctEntryIds = entries.map { it.id }.distinct().size
