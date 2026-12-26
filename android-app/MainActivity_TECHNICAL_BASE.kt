@@ -184,10 +184,10 @@ private class NexusLivingMemory(context: Context) {
                 "auswertung", "widersprüche", "generation", "erinnerungen", "verwendete",
                 "mögliche", "hypothesen", "neue", "untersuche", "untersuchung"
             ) }
-            if (distinctive.size >= 3) {
+            if (distinctive.size >= 3 && !entry.title.equals(old.title, true)) {
                 val base = minOf(entry.concepts.toSet().size, old.concepts.toSet().size).coerceAtLeast(1)
                 additions.add(NexusMemoryRelation(
-                    UUID.randomUUID().toString(), entry.id, old.id, "SHARES_CONCEPTS",
+                    UUID.randomUUID().toString(), entry.id, old.id, "THEMATIC_SIMILARITY",
                     distinctive.toList().take(12), (distinctive.size.toDouble() / base).coerceIn(0.0, 1.0),
                     System.currentTimeMillis()
                 ))
@@ -298,13 +298,16 @@ private data class NexusCoreCandidate(
     val conflict: Boolean, val validationNote: String,
     val prerequisite: String = "Voraussetzung nicht empirisch geprüft",
     val expectedEffect: String = "Mögliche Folge, keine bestätigte Wirkung",
-    val counterCondition: String = "Gegenbedingung noch offen"
+    val counterCondition: String = "Gegenbedingung noch offen",
+    val scenarioPolarity: String = "NONE",
+    val scenarioGroup: String? = null
 )
 
 private data class NexusCoreReport(
     val candidates: List<NexusCoreCandidate>, val accepted: List<NexusCoreCandidate>,
     val decision: String, val explanation: String, val memoryUsed: Int, val depthReached: Int,
-    val conflictCount: Int, val memoryLinks: List<String>
+    val conflictCount: Int, val memoryLinks: List<String>,
+    val contrastCount: Int = 0
 )
 
 private fun nexusConceptRole(concept: String): String = when (concept.lowercase(Locale.ROOT)) {
@@ -352,7 +355,7 @@ private class NexusIntegratedCore(
         val relations = listOf("beeinflusst", "ermöglicht", "verändert", "begrenzt")
         val bridges = listOf("Rückkopplung", "Kontext", "Struktur", "Dynamik", "Anpassung", "Potential")
 
-        fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?, statementOverride: String? = null): NexusCoreCandidate? {
+        fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?, statementOverride: String? = null, scenarioPolarity: String = "NONE", scenarioGroup: String? = null): NexusCoreCandidate? {
             if (candidates.size >= maxCandidates ||
                 candidates.count { it.generation == generation } >= perGenerationLimit ||
                 left.equals(right, true) || left.length < 5 || right.length < 5) return null
@@ -432,41 +435,44 @@ private class NexusIntegratedCore(
                 generation = generation, novelty = novelty, coherence = coherence, utility = utility,
                 robustness = robustness, score = score, left = left, relation = relation, right = right,
                 conflict = explicitNegation, validationNote = note,
-                prerequisite = causalPrerequisite, expectedEffect = causalEffect, counterCondition = counterCondition
+                prerequisite = causalPrerequisite, expectedEffect = causalEffect, counterCondition = counterCondition,
+                scenarioPolarity = scenarioPolarity, scenarioGroup = scenarioGroup
             )
             sequence++
             candidates.add(created)
             return created
         }
 
-        // Generation 1: candidate relations from task concepts.
+        // Reserve two first-generation slots for paired stabilizing/destabilizing scenarios.
+        val hasFeedback = concepts.contains("Rückkopplung")
+        val hasExperience = concepts.contains("gespeicherte Erfahrung") || concepts.contains("Erinnerung")
+        val hasRules = concepts.contains("veränderbare Regel")
+        val scenariosApplicable = hasFeedback && hasExperience && hasRules && perGenerationLimit >= 2
+        val reservedScenarioSlots = if (scenariosApplicable) 2 else 0
         val seedParents = mutableListOf<NexusCoreCandidate>()
+
+        if (scenariosApplicable) {
+            addCandidate("Rückkopplung", "stabilisiert", "System", 1, null,
+                "Hypothese (stabilisierendes Szenario): Rückkopplung kann Fehler verringern, wenn gespeicherte Erfahrungen zuverlässig geprüft und zur Korrektur genutzt werden.",
+                "STABILIZING", "FEEDBACK_RULES")
+            addCandidate("Rückkopplung", "destabilisiert", "System", 1, null,
+                "Hypothese (destabilisierendes Gegen-Szenario): Rückkopplung kann Fehler verstärken, wenn fehlerhafte Erfahrungen ungeprüft in veränderbare Regeln einfließen.",
+                "DESTABILIZING", "FEEDBACK_RULES")
+        }
+
+        // Generation 1: candidate relations from task concepts; scenario slots remain protected.
         outer@ for (i in concepts.indices) {
             for (j in concepts.indices) {
                 if (i == j) continue
                 val relation = nexusRelationFor(concepts[i], concepts[j], i + j) ?: continue
                 val created = addCandidate(concepts[i], relation, concepts[j], 1, null)
                 if (created != null && !created.conflict && created.score >= minimumScore) seedParents.add(created)
-                if (seedParents.size >= 6 || candidates.size >= maxCandidates) break@outer
+                val ordinaryGenerationOneCount = candidates.count { it.generation == 1 } - reservedScenarioSlots
+                if (seedParents.size >= 6 || ordinaryGenerationOneCount >= (perGenerationLimit - reservedScenarioSlots).coerceAtLeast(0) || candidates.size >= maxCandidates) break@outer
             }
         }
 
-        // Conditional stability scenarios: explicit rule-based templates, not discoveries or evidence.
-        val hasFeedback = concepts.contains("Rückkopplung")
-        val hasExperience = concepts.contains("gespeicherte Erfahrung") || concepts.contains("Erinnerung")
-        val hasRules = concepts.contains("veränderbare Regel")
-        if (hasFeedback && hasExperience && hasRules && candidates.size < maxCandidates) {
-            addCandidate(
-                "Rückkopplung", "stabilisiert", "System", 1, null,
-                "Hypothese (stabilisierendes Szenario): Rückkopplung kann Fehler verringern, wenn gespeicherte Erfahrungen zuverlässig geprüft und zur Korrektur genutzt werden."
-            )
-            addCandidate(
-                "Rückkopplung", "destabilisiert", "System", 1, null,
-                "Hypothese (destabilisierendes Gegen-Szenario): Rückkopplung kann Fehler verstärken, wenn fehlerhafte Erfahrungen ungeprüft in veränderbare Regeln einfließen."
-            )
-        }
-
-        // Every later generation derives only from accepted parents of the previous generation.
+         // Every later generation derives only from accepted parents of the previous generation.
         var currentParents = seedParents
         var generation = 2
         while (generation <= depthLimit && currentParents.isNotEmpty() && candidates.size < maxCandidates) {
@@ -495,6 +501,8 @@ private class NexusIntegratedCore(
                 if (accepted.size < 10 && sameSourceCount < 2) accepted.add(candidate)
             }
         val conflicts = candidates.count { it.conflict }
+        val contrastCount = candidates.filter { it.scenarioGroup != null }.groupBy { it.scenarioGroup }
+            .values.count { group -> group.any { it.scenarioPolarity == "STABILIZING" } && group.any { it.scenarioPolarity == "DESTABILIZING" } }
         val reached = candidates.maxOfOrNull { it.generation } ?: 0
         val hasLineage = accepted.any { it.parentId != null }
         val decision = when {
@@ -511,7 +519,7 @@ private class NexusIntegratedCore(
             "EXPLORE_FURTHER" -> "Es wurden geprüfte Folge-Kandidaten erzeugt. Eine weitere Generation wäre innerhalb des Limits möglich."
             else -> "Die Ausgangsgeneration enthält geeignete Kandidaten; es entstand noch keine akzeptierte Folgegeneration."
         }
-        return NexusCoreReport(candidates, accepted, decision, explanation, memories.size, reached, conflicts, buildMemoryLinks(memories))
+        return NexusCoreReport(candidates, accepted, decision, explanation, memories.size, reached, conflicts, buildMemoryLinks(memories), contrastCount)
     }
 
     private fun buildMemoryLinks(memories: List<NexusMemoryEntry>): List<String> {
@@ -527,7 +535,7 @@ private class NexusIntegratedCore(
                     "mögliche", "hypothesen", "neue", "untersuche", "untersuchung"
                 ) }
                 if (distinctive.size >= 3) {
-                    links.add("${memories[i].title} ↔ ${memories[j].title} (${distinctive.take(4).joinToString(", ")})")
+                    links.add("Thematische Ähnlichkeit: ${memories[i].title} ↔ ${memories[j].title} (${distinctive.take(4).joinToString(", ")})")
                 }
                 if (links.size >= 8) return links
             }
@@ -966,6 +974,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Text(report.explanation, color = Color.LightGray)
                         Text("Kandidaten: ${report.candidates.size} • Akzeptiert: ${report.accepted.size} • Erinnerungen genutzt: ${report.memoryUsed}", color = Color.LightGray)
                         Text("Mögliche Widersprüche: ${report.conflictCount}", color = if (report.conflictCount > 0) Color(0xFFFFC875) else Color.LightGray)
+                        Text("Gegenübergestellte Szenariopaare: ${report.contrastCount} • kein Wahrheitsnachweis", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.bodySmall)
                         if (report.memoryLinks.isNotEmpty()) {
                             Text("GEDÄCHTNISBEZIEHUNGEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
                             report.memoryLinks.forEach { link -> Text("• $link", color = Color.LightGray, style = MaterialTheme.typography.bodySmall) }
@@ -974,6 +983,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2A40))) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(candidate.statement, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    if (candidate.scenarioPolarity != "NONE") Text("SZENARIO: ${candidate.scenarioPolarity} • Paar: ${candidate.scenarioGroup}", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelSmall)
                                     Text(
                                         "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Score ${"%.1f".format(Locale.ROOT, candidate.score)}\nVoraussetzung: ${candidate.prerequisite}\nErwartete Folge: ${candidate.expectedEffect}\nGegenbedingung: ${candidate.counterCondition}\nEvidenz: ${candidate.validationNote.substringAfter("Evidenz: ")}",
                                         color = Color.LightGray,
