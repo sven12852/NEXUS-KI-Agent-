@@ -1232,7 +1232,6 @@ private class NexusLivingMemory(context: Context) {
             .sortedWith(compareByDescending<Pair<NexusMemoryEntry, Int>> { it.second }.thenByDescending { it.first.timestamp })
             .take(limit).map { it.first }
     }
-    }
 }
 
 
