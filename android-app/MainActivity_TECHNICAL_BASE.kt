@@ -697,7 +697,7 @@ private class NexusLivingMemory(context: Context) {
                     if (entryId.isNotBlank() && obj.optString("entryId") != entryId) continue
                     add(NexusEvidenceReviewEvent(
                         id = obj.optString("id"),
-                        entryId = entryId,
+                        entryId = obj.optString("entryId"),
                         timestamp = obj.optLong("timestamp"),
                         previousStatus = obj.optString("previousStatus", "UNGEPRUEFT"),
                         newStatus = obj.optString("newStatus", "UNGEPRUEFT"),
