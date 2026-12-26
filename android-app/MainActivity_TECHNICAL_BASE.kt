@@ -859,12 +859,12 @@ private fun NexusIntegratedApp(appContext: Context) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("NEXUS ∞", color = cyan, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("CORE + LIVING MEMORY 1.0 • REKURSIVE TESTARCHITEKTUR", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
+                Text("CORE + LIVING MEMORY 2.0 • REKURSIVE TESTARCHITEKTUR", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
 
                 NexusPanel("SYSTEMSTATUS") {
                     Text(status, color = cyan, fontWeight = FontWeight.SemiBold)
                     Text("Gespeicherte Erinnerungen: ${entries.size} / $NEXUS_MEMORY_LIMIT", color = Color.LightGray)
-                    Text("CORE: lokal • Living Memory: 1.0 • KI: Cloudflare-Bridge", color = Color.LightGray)
+                    Text("CORE: lokal • Living Memory: 2.0 • KI: Cloudflare-Bridge", color = Color.LightGray)
                 }
 
                 NexusPanel("SYSTEM-DIAGNOSE") {
