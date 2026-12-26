@@ -65,7 +65,7 @@ private fun nexusInferEvidenceType(source: String, type: String): String = when 
     "EXPERIMENT_RESULT" -> "EXPERIMENTSDATEN"
     "NEXUS_EVOLUTION_ENGINE" -> "HEURISTIK"
     "CORE_OR_USER" -> if (type.contains("CORE", true) || type.contains("EVOLUTION", true)) "HEURISTIK" else "UNKLAR"
-    "LEGACY_MIGRATION" -> "ALTbestand"
+    "LEGACY_MIGRATION" -> "ALTBESTAND"
     else -> "UNKLAR"
 }
 
@@ -273,6 +273,24 @@ private class NexusLivingMemory(context: Context) {
             }
             if (needs) writeEntries(load())
         } catch (_: Exception) { /* preserve unreadable legacy data untouched */ }
+    }
+
+    @Synchronized fun updateEvidenceReview(
+        entryId: String, evidenceMethod: String, evidenceReference: String, reviewStatus: String
+    ): Boolean {
+        val allowed = setOf("UNGEPRUEFT", "UNENTSCHIEDEN", "VORLAEUFIG_GESTUETZT", "WIDERLEGT")
+        if (reviewStatus !in allowed) return false
+        val current = load()
+        val target = current.firstOrNull { it.id == entryId } ?: return false
+        val updated = target.copy(
+            evidenceMethod = evidenceMethod.trim().ifBlank { "NICHT_DOKUMENTIERT" },
+            evidenceReference = evidenceReference.trim(),
+            reviewStatus = reviewStatus,
+            updatedAt = System.currentTimeMillis(),
+            version = target.version + 1
+        )
+        writeEntries(current.map { if (it.id == entryId) updated else it })
+        return true
     }
 
     @Synchronized fun save(entry: NexusMemoryEntry) {
@@ -1031,6 +1049,10 @@ private fun NexusIntegratedApp(appContext: Context) {
     var experimentSource by remember { mutableStateOf("") }
     var experimentOutcome by remember { mutableStateOf("UNGEKLÄRT") }
     var experimentLimitations by remember { mutableStateOf("") }
+    var selectedEvidenceId by remember { mutableStateOf("") }
+    var evidenceMethodInput by remember { mutableStateOf("") }
+    var evidenceReferenceInput by remember { mutableStateOf("") }
+    var evidenceReviewStatus by remember { mutableStateOf("UNGEPRUEFT") }
 
     val cyan = Color(0xFF55E6F2)
     val background = Color(0xFF080D17)
@@ -1632,6 +1654,71 @@ private fun NexusIntegratedApp(appContext: Context) {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("BERICHT IM GEDÄCHTNIS SPEICHERN") }
+                }
+
+                NexusPanel("BELEGPRÜFUNG — MANUELLE PROVENIENZ") {
+                    Text(
+                        "Wähle einen gespeicherten Eintrag aus. Dokumentiere, wie er geprüft wurde und wo der Beleg zu finden ist. Der Status ist eine manuelle Einschätzung und keine automatische Wahrheitsprüfung.",
+                        color = Color.LightGray
+                    )
+                    val selectedEvidence = entries.firstOrNull { it.id == selectedEvidenceId }
+                    if (selectedEvidence == null) {
+                        Text("Noch kein Eintrag ausgewählt. Wähle unten einen Eintrag aus Living Memory.", color = Color(0xFFFFC875))
+                    } else {
+                        Text(selectedEvidence.title, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("ID: " + selectedEvidence.id + " • Quelle: " + selectedEvidence.source +
+                            " • Typ: " + selectedEvidence.evidenceType, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                        Text(selectedEvidence.content.take(500), color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = evidenceMethodInput,
+                            onValueChange = { evidenceMethodInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Prüfmethode (z. B. Messung, Dokumentenvergleich, Reproduktion)") }
+                        )
+                        OutlinedTextField(
+                            value = evidenceReferenceInput,
+                            onValueChange = { evidenceReferenceInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Quellenreferenz / Fundstelle / Messprotokoll") }
+                        )
+                        Text("Manueller Prüfstatus", color = cyan, fontWeight = FontWeight.SemiBold)
+                        listOf("UNGEPRUEFT", "UNENTSCHIEDEN", "VORLAEUFIG_GESTUETZT", "WIDERLEGT").forEach { option ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(
+                                    selected = evidenceReviewStatus == option,
+                                    onClick = { evidenceReviewStatus = option }
+                                )
+                                Text(option, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (memory.updateEvidenceReview(
+                                    selectedEvidenceId, evidenceMethodInput, evidenceReferenceInput, evidenceReviewStatus
+                                )) {
+                                    refreshEntries()
+                                    status = "PRÜFANGABEN GESPEICHERT — MANUELLER STATUS"
+                                } else {
+                                    status = "PRÜFANGABEN NICHT GESPEICHERT"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("PRÜFANGABEN SPEICHERN") }
+                    }
+                    Text("EINTRÄGE ZUR AUSWAHL", color = cyan, fontWeight = FontWeight.Bold)
+                    entries.take(12).forEach { entry ->
+                        OutlinedButton(
+                            onClick = {
+                                selectedEvidenceId = entry.id
+                                evidenceMethodInput = entry.evidenceMethod.takeUnless { it == "NICHT_DOKUMENTIERT" }.orEmpty()
+                                evidenceReferenceInput = entry.evidenceReference
+                                evidenceReviewStatus = entry.reviewStatus
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(entry.title.take(72) + " • " + entry.reviewStatus, maxLines = 2)
+                        }
+                    }
                 }
 
                 NexusPanel("LIVING MEMORY 2.1") {
