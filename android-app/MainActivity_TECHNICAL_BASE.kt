@@ -1847,17 +1847,19 @@ private fun NexusIntegratedApp(appContext: Context) {
                                         }
                                         val pairedRuns = allRecordRuns.filter { it.pairedData }
                                     if (pairedRuns.isNotEmpty()) {
-                                        val totalN = pairedRuns.sumOf { it.sampleSize }
-                                        val controlOnly = pairedRuns.sumOf { it.controlOnlyErrors }
-                                        val testOnly = pairedRuns.sumOf { it.testOnlyErrors }
-                                        val difference = (testOnly - controlOnly) * 100.0 / totalN
-                                        val varianceNumerator = (controlOnly + testOnly).toDouble() -
-                                            (testOnly - controlOnly).toDouble().let { it * it / totalN }
-                                        val se = kotlin.math.sqrt(varianceNumerator.coerceAtLeast(0.0)) * 100.0 / totalN
-                                        appendLine("GEPAARTE AUSWERTUNG (nur neue CORE-2.8-Läufe)")
-                                        appendLine("Gepaarte Fälle: $totalN | Kontrolle-only: $controlOnly | Test-only: $testOnly")
-                                        appendLine("Differenz Test minus Kontrolle: ${"%.2f".format(Locale.ROOT, difference)} Prozentpunkte")
-                                        appendLine("Näherungsweises 95%-Konfidenzintervall: [${"%.2f".format(Locale.ROOT, difference - 1.96 * se)}, ${"%.2f".format(Locale.ROOT, difference + 1.96 * se)}] Prozentpunkte")
+                                        appendLine("GEPAARTE AUSWERTUNG (nur neue CORE-2.8-Läufe, getrennt nach Szenario)")
+                                        pairedRuns.groupBy { it.scenario }.forEach { (pairedScenario, scenarioPairedRuns) ->
+                                            val totalN = scenarioPairedRuns.sumOf { it.sampleSize }
+                                            val controlOnly = scenarioPairedRuns.sumOf { it.controlOnlyErrors }
+                                            val testOnly = scenarioPairedRuns.sumOf { it.testOnlyErrors }
+                                            val difference = (testOnly - controlOnly) * 100.0 / totalN
+                                            val varianceNumerator = (controlOnly + testOnly).toDouble() -
+                                                (testOnly - controlOnly).toDouble().let { it * it / totalN }
+                                            val se = kotlin.math.sqrt(varianceNumerator.coerceAtLeast(0.0)) * 100.0 / totalN
+                                            appendLine("Szenario: $pairedScenario | gepaarte Fälle: $totalN | Kontrolle-only: $controlOnly | Test-only: $testOnly")
+                                            appendLine("Differenz Test minus Kontrolle: ${"%.2f".format(Locale.ROOT, difference)} Prozentpunkte")
+                                            appendLine("Näherungsweises 95%-Konfidenzintervall: [${"%.2f".format(Locale.ROOT, difference - 1.96 * se)}, ${"%.2f".format(Locale.ROOT, difference + 1.96 * se)}] Prozentpunkte")
+                                        }
                                         appendLine("Methode: gepaarte Differenz mit Normalapproximation; bei wenigen abweichenden Paaren vorsichtig interpretieren.")
                                     } else {
                                         appendLine("GEPAARTE AUSWERTUNG: keine gepaarten CORE-2.8-Daten vorhanden; ältere Läufe sind nicht nachträglich paarbar.")
