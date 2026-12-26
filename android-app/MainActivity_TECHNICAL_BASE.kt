@@ -330,8 +330,9 @@ private class NexusIntegratedCore(
         fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?): NexusCoreCandidate? {
             if (candidates.size >= maxCandidates || left.equals(right, true) ||
                 left.length < 5 || right.length < 5) return null
-            val statement = "$left $relation $right"
-            val key = statement.lowercase(Locale.ROOT)
+            val relationText = "$left $relation $right"
+            val statement = "Hypothese: $left — $relation → $right"
+            val key = relationText.lowercase(Locale.ROOT)
             if (!seen.add(key)) return null
 
             val relatedMemories = memories.filter { entry ->
@@ -357,7 +358,7 @@ private class NexusIntegratedCore(
                 else -> 86.0
             }
             val novelty = if (exactEvidence) (baseNovelty - 12.0).coerceAtLeast(35.0) else baseNovelty
-            val coherence = if (relation in relations) 84.0 else 68.0
+            val coherence = if (relation in relations && left.length >= 5 && right.length >= 5) 88.0 else 62.0
             val utility = when { right.length >= 7 -> 76.0; right.length >= 4 -> 70.0; else -> 55.0 }
             val robustness = (92.0 - generation * 6.0).coerceAtLeast(62.0)
             val rawScore = novelty * 0.30 + coherence * 0.30 + utility * 0.25 + robustness * 0.15
@@ -521,6 +522,49 @@ private class NexusEvolutionEngine {
 }
 
 private fun nexusExtractConcepts(text: String): List<String> {
+    // Rule-based German concept extraction: preserve known multiword terms
+    // and normalize common inflections to stable concept labels.
+    val lexicon = linkedMapOf(
+        "Rückkopplung" to listOf("rückkopplung", "rückkopplungen"),
+        "gespeicherte Erfahrung" to listOf("gespeicherte erfahrung", "gespeicherten erfahrungen", "gespeicherte erfahrungen", "erfahrung", "erfahrungen"),
+        "Erinnerung" to listOf("erinnerung", "erinnerungen", "gedächtnis", "living memory"),
+        "veränderbare Regel" to listOf("veränderbare regel", "veränderbaren regeln", "regel", "regeln"),
+        "stabilisierende Veränderung" to listOf("stabilisierende veränderung", "stabilisierenden veränderungen"),
+        "destabilisierende Veränderung" to listOf("destabilisierende veränderung", "destabilisierenden veränderungen"),
+        "Entwicklung" to listOf("entwicklung", "entwicklungen"),
+        "System" to listOf("system", "systeme", "systems", "systemen"),
+        "Möglichkeit" to listOf("möglichkeit", "möglichkeiten"),
+        "Potential" to listOf("potential", "potenzial", "potentiale", "potenziale"),
+        "Struktur" to listOf("struktur", "strukturen"),
+        "Stabilität" to listOf("stabilität", "stabilitaet"),
+        "Information" to listOf("information", "informationen"),
+        "Dynamik" to listOf("dynamik", "dynamiken"),
+        "Anpassung" to listOf("anpassung", "anpassungen"),
+        "Kontext" to listOf("kontext", "kontexte"),
+        "Beziehung" to listOf("beziehung", "beziehungen"),
+        "Emergenz" to listOf("emergenz"),
+        "Wirkung" to listOf("wirkung", "wirkungen"),
+        "Folge" to listOf("folge", "folgen"),
+        "Grenze" to listOf("grenze", "grenzen"),
+        "Prozess" to listOf("prozess", "prozesse"),
+        "Hypothese" to listOf("hypothese", "hypothesen"),
+        "Bewertung" to listOf("bewertung", "bewertungen"),
+        "Zielkonflikt" to listOf("zielkonflikt", "zielkonflikte")
+    )
+    val normalized = text.lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}\\s-]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    val found = mutableListOf<Pair<Int, String>>()
+    lexicon.forEach { (canonical, variants) ->
+        variants.forEach { variant ->
+            val pattern = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(variant) + "(?![\\p{L}\\p{N}])")
+            pattern.findAll(normalized).forEach { match -> found.add(match.range.first to canonical) }
+        }
+    }
+    val ordered = found.sortedBy { it.first }.map { it.second }.distinct()
+    if (ordered.isNotEmpty()) return ordered.take(20)
+
     val ignored = setOf(
         "aber", "auch", "oder", "und", "der", "die", "das", "ein", "eine",
         "einer", "eines", "mit", "von", "für", "auf", "ist", "sind", "wird",
@@ -528,19 +572,14 @@ private fun nexusExtractConcepts(text: String): List<String> {
         "dem", "des", "im", "in", "am", "an", "zu", "als", "wie", "sich",
         "über", "unter", "dann", "damit", "the", "and", "for", "with", "that",
         "untersuche", "untersuchen", "prüfe", "prüfen", "entwickle", "entwickeln",
-        "berücksichtige", "berücksichtigen", "dabei", "wann", "solche", "ihre",
-        "seine", "seiner", "seinen", "bisherigen", "eigenen", "eigene", "eigener",
-        "mehrere", "unterschiedliche", "gemeinsam", "mögliche", "möglichen",
-        "intelligentes", "intelligenten", "gespeicherten", "bisherige", "bisheriges",
-        "neue", "neuen", "neuer", "neues", "durch", "daraus", "diese", "dieser",
-        "dieses", "diesem", "dies", "wodurch", "warum", "welche", "welcher"
+        "berücksichtige", "berücksichtigen", "dabei", "welche", "welcher"
     )
-    return Regex("[\\p{L}\\p{N}]{4,}")
-        .findAll(text.lowercase(Locale.ROOT))
+    return Regex("[\\p{L}]{5,}")
+        .findAll(normalized)
         .map { it.value }
         .filter { it !in ignored }
         .distinct()
-        .take(20)
+        .take(12)
         .toList()
 }
 
