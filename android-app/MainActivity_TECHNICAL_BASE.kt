@@ -71,6 +71,12 @@ private data class NexusMemoryEntry(
     val parentIds: List<String> = emptyList(), val updatedAt: Long = timestamp
 )
 
+private data class NexusExperimentRecord(
+    val id: String, val timestamp: Long, val hypothesis: String, val metric: String,
+    val baseline: String, val testObservation: String, val comparisonObservation: String,
+    val method: String, val dataSource: String, val outcome: String, val limitations: String
+)
+
 private data class NexusMemoryRelation(
     val id: String, val fromId: String, val toId: String, val type: String,
     val sharedConcepts: List<String>, val strength: Double, val createdAt: Long
@@ -85,6 +91,7 @@ private class NexusLivingMemory(context: Context) {
     private val prefs = context.getSharedPreferences(NEXUS_PREFS, Context.MODE_PRIVATE)
     private val relationKey = "relations_v1"
     private val eventKey = "evolution_events_v1"
+    private val experimentKey = "experiments_v1"
     private val relationLimit = 2000
     private val eventLimit = 500
 
@@ -287,8 +294,43 @@ private class NexusLivingMemory(context: Context) {
         } catch (_: Exception) { emptyList() }
     }
 
+    fun loadExperiments(): List<NexusExperimentRecord> {
+        val raw = prefs.getString(experimentKey, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    add(NexusExperimentRecord(
+                        id = obj.optString("id"), timestamp = obj.optLong("timestamp"),
+                        hypothesis = obj.optString("hypothesis"), metric = obj.optString("metric"),
+                        baseline = obj.optString("baseline"), testObservation = obj.optString("testObservation"),
+                        comparisonObservation = obj.optString("comparisonObservation"), method = obj.optString("method"),
+                        dataSource = obj.optString("dataSource"), outcome = obj.optString("outcome"),
+                        limitations = obj.optString("limitations")
+                    ))
+                }
+            }.sortedByDescending { it.timestamp }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    @Synchronized fun saveExperiment(record: NexusExperimentRecord) {
+        val all = (listOf(record) + loadExperiments()).take(100)
+        val array = JSONArray()
+        all.reversed().forEach { item ->
+            array.put(JSONObject()
+                .put("id", item.id).put("timestamp", item.timestamp)
+                .put("hypothesis", item.hypothesis).put("metric", item.metric)
+                .put("baseline", item.baseline).put("testObservation", item.testObservation)
+                .put("comparisonObservation", item.comparisonObservation)
+                .put("method", item.method).put("dataSource", item.dataSource)
+                .put("outcome", item.outcome).put("limitations", item.limitations))
+        }
+        prefs.edit().putString(experimentKey, array.toString()).apply()
+    }
+
     fun clear() {
-        prefs.edit().remove(NEXUS_ENTRIES).remove(relationKey).remove(eventKey).apply()
+        prefs.edit().remove(NEXUS_ENTRIES).remove(relationKey).remove(eventKey).remove(experimentKey).apply()
     }
 
     fun nextVersion(title: String): Int =
@@ -797,6 +839,16 @@ private fun NexusIntegratedApp(appContext: Context) {
     var coreReport by remember { mutableStateOf<NexusCoreReport?>(null) }
     var evolutionReport by remember { mutableStateOf<NexusEvolutionReport?>(null) }
     var depth by remember { mutableStateOf(2f) }
+    var experiments by remember { mutableStateOf(memory.loadExperiments()) }
+    var experimentHypothesis by remember { mutableStateOf("") }
+    var experimentMetric by remember { mutableStateOf("") }
+    var experimentBaseline by remember { mutableStateOf("") }
+    var experimentObservation by remember { mutableStateOf("") }
+    var experimentComparison by remember { mutableStateOf("") }
+    var experimentMethod by remember { mutableStateOf("") }
+    var experimentSource by remember { mutableStateOf("") }
+    var experimentOutcome by remember { mutableStateOf("UNGEKLÄRT") }
+    var experimentLimitations by remember { mutableStateOf("") }
 
     val cyan = Color(0xFF55E6F2)
     val background = Color(0xFF080D17)
@@ -809,6 +861,7 @@ private fun NexusIntegratedApp(appContext: Context) {
         relations.addAll(memory.loadRelations())
         evolutionEvents.clear()
         evolutionEvents.addAll(memory.loadEvents())
+        experiments = memory.loadExperiments()
     }
 
     fun saveMemory(
@@ -859,12 +912,12 @@ private fun NexusIntegratedApp(appContext: Context) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("NEXUS ∞", color = cyan, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("CORE + LIVING MEMORY 2.0 • REKURSIVE TESTARCHITEKTUR", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
+                Text("CORE 2.2 + LIVING MEMORY 2.1 • EXPERIMENT ENGINE 1.0", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
 
                 NexusPanel("SYSTEMSTATUS") {
                     Text(status, color = cyan, fontWeight = FontWeight.SemiBold)
                     Text("Gespeicherte Erinnerungen: ${entries.size} / $NEXUS_MEMORY_LIMIT", color = Color.LightGray)
-                    Text("CORE: lokal • Living Memory: 2.0 • KI: Cloudflare-Bridge", color = Color.LightGray)
+                    Text("CORE: lokal • Living Memory: 2.1 • Experiment Engine: 1.0 • KI: Cloudflare-Bridge", color = Color.LightGray)
                 }
 
                 NexusPanel("SYSTEM-DIAGNOSE") {
@@ -886,6 +939,14 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 appendLine("Gesamteinträge: " + entries.size + " / " + NEXUS_MEMORY_LIMIT)
                                 appendLine("Historische Beziehungen: " + relations.size)
                                 appendLine("Qualitätsbeziehungen (unabhängige Quellen): " + memory.qualityRelations().size)
+                                appendLine("Gespeicherte Experimentprotokolle: " + experiments.size)
+                                experiments.take(10).forEach { experiment ->
+                                    appendLine("EXPERIMENT [${experiment.outcome}] " + experiment.hypothesis.take(220))
+                                    appendLine("Messgröße: " + experiment.metric + " | Baseline: " + experiment.baseline +
+                                        " | Test: " + experiment.testObservation + " | Vergleich: " + experiment.comparisonObservation)
+                                    appendLine("Methode: " + experiment.method.take(300) + " | Quelle: " + experiment.dataSource.take(250))
+                                    appendLine("Grenzen: " + experiment.limitations.take(250))
+                                }
                                 appendLine("Entwicklungsereignisse: " + evolutionEvents.size)
                                 listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
                                     appendLine(layerName + ": " + entries.count { it.layer == layerName })
@@ -1132,6 +1193,74 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Text("Die Auswertung wird bei aktiviertem Auto-Speichern dauerhaft in Living Memory abgelegt. Wiederholung bedeutet noch keinen Wahrheitsnachweis.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                NexusPanel("EXPERIMENT ENGINE 1.0 — PRÜFPROTOKOLL") {
+                    Text(
+                        "Hier werden Hypothesen in überprüfbare Versuche überführt. Nur tatsächlich erhobene Werte eintragen. Ein gespeicherter Datensatz ist noch keine unabhängige Bestätigung.",
+                        color = Color.LightGray
+                    )
+                    OutlinedTextField(value = experimentHypothesis, onValueChange = { experimentHypothesis = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Zu prüfende Hypothese") })
+                    OutlinedTextField(value = experimentMetric, onValueChange = { experimentMetric = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Messgröße und Einheit") })
+                    OutlinedTextField(value = experimentBaseline, onValueChange = { experimentBaseline = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Ausgangswert / Baseline") })
+                    OutlinedTextField(value = experimentObservation, onValueChange = { experimentObservation = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Messwert nach Änderung / Testgruppe") })
+                    OutlinedTextField(value = experimentComparison, onValueChange = { experimentComparison = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Unabhängige Vergleichs- oder Kontrollgruppe") })
+                    OutlinedTextField(value = experimentMethod, onValueChange = { experimentMethod = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Versuchsaufbau / Messmethode") })
+                    OutlinedTextField(value = experimentSource, onValueChange = { experimentSource = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Datenquelle / Beleg / Fundstelle") })
+                    OutlinedTextField(value = experimentOutcome, onValueChange = { experimentOutcome = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Vorläufiges Ergebnis: UNGEKLÄRT / GESTÜTZT / WIDERLEGT") })
+                    OutlinedTextField(value = experimentLimitations, onValueChange = { experimentLimitations = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Unsicherheiten, Störfaktoren und Grenzen") })
+                    Button(
+                        onClick = {
+                            if (experimentHypothesis.isBlank() || experimentMetric.isBlank() ||
+                                experimentMethod.isBlank() || experimentOutcome.isBlank()) {
+                                status = "EXPERIMENT NICHT GESPEICHERT: HYPOTHESE, MESSGRÖSSE, METHODE UND ERGEBNIS SIND ERFORDERLICH"
+                            } else {
+                                val record = NexusExperimentRecord(
+                                    id = UUID.randomUUID().toString(), timestamp = System.currentTimeMillis(),
+                                    hypothesis = experimentHypothesis.trim(), metric = experimentMetric.trim(),
+                                    baseline = experimentBaseline.trim(), testObservation = experimentObservation.trim(),
+                                    comparisonObservation = experimentComparison.trim(), method = experimentMethod.trim(),
+                                    dataSource = experimentSource.trim(), outcome = experimentOutcome.trim().uppercase(Locale.ROOT),
+                                    limitations = experimentLimitations.trim()
+                                )
+                                memory.saveExperiment(record)
+                                refreshEntries()
+                                status = "EXPERIMENTSPROTOKOLL GESPEICHERT — NICHT AUTOMATISCH VALIDiert".uppercase(Locale.ROOT)
+                                experimentHypothesis = ""
+                                experimentMetric = ""
+                                experimentBaseline = ""
+                                experimentObservation = ""
+                                experimentComparison = ""
+                                experimentMethod = ""
+                                experimentSource = ""
+                                experimentOutcome = "UNGEKLÄRT"
+                                experimentLimitations = ""
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("VERSUCHSPROTOKOLL SPEICHERN") }
+                    Text("Gespeicherte Protokolle: ${experiments.size} / 100", color = cyan, fontWeight = FontWeight.Bold)
+                    experiments.take(5).forEach { record ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2A40))) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(record.hypothesis, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Text("Status: ${record.outcome} • Messgröße: ${record.metric}", color = Color(0xFFB7A7FF))
+                                Text("Baseline: ${record.baseline.ifBlank { "nicht angegeben" }} • Test: ${record.testObservation.ifBlank { "nicht angegeben" }} • Vergleich: ${record.comparisonObservation.ifBlank { "nicht angegeben" }}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                Text("Methode: ${record.method} • Quelle: ${record.dataSource.ifBlank { "nicht angegeben" }}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                if (record.limitations.isNotBlank()) Text("Grenzen: ${record.limitations}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    Text("Wichtig: GESTÜTZT/WIDERLEGT sind hier manuell dokumentierte Einschätzungen. NEXUS prüft weder die Echtheit der Quelle noch die statistische Gültigkeit automatisch.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
+                }
+
                 NexusPanel("KI-KOLLABORATION") {
                     OutlinedTextField(
                         value = token,
@@ -1203,7 +1332,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("BERICHT IM GEDÄCHTNIS SPEICHERN") }
                 }
 
-                NexusPanel("LIVING MEMORY 2.0") {
+                NexusPanel("LIVING MEMORY 2.1") {
                     Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
                     val qualityRelations = memory.qualityRelations()
                     Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Historische Beziehungen: ${relations.size} • Qualitätsbeziehungen: ${qualityRelations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
@@ -1244,7 +1373,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 2.1 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 2.2 • EXPERIMENT ENGINE 1.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
