@@ -150,28 +150,18 @@ private class NexusLivingMemory(context: Context) {
     }
 }
 
+
 private data class NexusCoreCandidate(
-    val id: String,
-    val statement: String,
-    val parentId: String?,
-    val generation: Int,
-    val novelty: Double,
-    val coherence: Double,
-    val utility: Double,
-    val robustness: Double,
-    val score: Double,
-    val left: String,
-    val relation: String,
-    val right: String
+    val id: String, val statement: String, val parentId: String?, val generation: Int,
+    val novelty: Double, val coherence: Double, val utility: Double, val robustness: Double,
+    val score: Double, val left: String, val relation: String, val right: String,
+    val conflict: Boolean, val validationNote: String
 )
 
 private data class NexusCoreReport(
-    val candidates: List<NexusCoreCandidate>,
-    val accepted: List<NexusCoreCandidate>,
-    val decision: String,
-    val explanation: String,
-    val memoryUsed: Int,
-    val depthReached: Int
+    val candidates: List<NexusCoreCandidate>, val accepted: List<NexusCoreCandidate>,
+    val decision: String, val explanation: String, val memoryUsed: Int, val depthReached: Int,
+    val conflictCount: Int, val memoryLinks: List<String>
 )
 
 private class NexusIntegratedCore(
@@ -181,160 +171,144 @@ private class NexusIntegratedCore(
 ) {
     fun run(input: String, memories: List<NexusMemoryEntry>, requestedDepth: Int): NexusCoreReport {
         val text = input.trim()
-        if (text.isEmpty()) {
-            return NexusCoreReport(emptyList(), emptyList(), "STOP", "Keine Eingabe vorhanden.", 0, 0)
-        }
-
+        if (text.isEmpty()) return NexusCoreReport(emptyList(), emptyList(), "STOP", "Keine Eingabe vorhanden.", 0, 0, 0, emptyList())
         val concepts = nexusExtractConcepts(text).take(12)
-        if (concepts.size < 2) {
-            return NexusCoreReport(
-                emptyList(), emptyList(), "STOP",
-                "Zu wenige unterscheidbare Konzepte. Bitte eine konkretere Aufgabe eingeben.",
-                memories.size, 0
-            )
-        }
+        if (concepts.size < 2) return NexusCoreReport(
+            emptyList(), emptyList(), "STOP",
+            "Zu wenige unterscheidbare Konzepte. Bitte eine konkretere Aufgabe eingeben.",
+            memories.size, 0, 0, buildMemoryLinks(memories)
+        )
 
-        val memoryConcepts = memories.flatMap { it.concepts }
-            .map { it.lowercase(Locale.ROOT) }
-            .toSet()
+        val memoryConcepts = memories.flatMap { it.concepts }.map { it.lowercase(Locale.ROOT) }.toSet()
         val depthLimit = requestedDepth.coerceIn(1, maxDepth)
         val candidates = mutableListOf<NexusCoreCandidate>()
         val seen = mutableSetOf<String>()
         var sequence = 1
-
         val relations = listOf("beeinflusst", "ermöglicht", "verändert", "begrenzt")
         val bridges = listOf("Rückkopplung", "Kontext", "Struktur", "Dynamik", "Anpassung", "Potential")
 
-        fun addCandidate(
-            left: String,
-            relation: String,
-            right: String,
-            generation: Int,
-            parent: NexusCoreCandidate?
-        ): NexusCoreCandidate? {
-            if (candidates.size >= maxCandidates) return null
-            if (left.equals(right, true)) return null
-
+        fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?): NexusCoreCandidate? {
+            if (candidates.size >= maxCandidates || left.equals(right, true)) return null
             val statement = "$left $relation $right"
             val key = statement.lowercase(Locale.ROOT)
             if (!seen.add(key)) return null
 
+            val relatedMemories = memories.filter { entry ->
+                val stored = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet()
+                stored.intersect(setOf(left.lowercase(Locale.ROOT), right.lowercase(Locale.ROOT))).size >= 2
+            }
+            val exactEvidence = relatedMemories.any { it.content.lowercase(Locale.ROOT).contains(key) }
+            val explicitNegation = relatedMemories.any { entry ->
+                val content = entry.content.lowercase(Locale.ROOT)
+                val position = content.indexOf(key)
+                if (position < 0) false else {
+                    val before = content.substring((position - 32).coerceAtLeast(0), position)
+                    before.contains("nicht") || before.contains("kein") ||
+                        before.contains("keine") || before.contains("never") || before.contains("not ")
+                }
+            }
+
             val leftKnown = left.lowercase(Locale.ROOT) in memoryConcepts
             val rightKnown = right.lowercase(Locale.ROOT) in memoryConcepts
-            val novelty = when {
+            val baseNovelty = when {
                 leftKnown && rightKnown -> 58.0
                 leftKnown || rightKnown -> 72.0
                 else -> 86.0
             }
+            val novelty = if (exactEvidence) (baseNovelty - 12.0).coerceAtLeast(35.0) else baseNovelty
             val coherence = if (relation in relations) 84.0 else 68.0
-            val utility = when {
-                right.length >= 7 -> 76.0
-                right.length >= 4 -> 70.0
-                else -> 55.0
+            val utility = when { right.length >= 7 -> 76.0; right.length >= 4 -> 70.0; else -> 55.0 }
+            val robustness = (92.0 - generation * 6.0).coerceAtLeast(62.0)
+            val rawScore = novelty * 0.30 + coherence * 0.30 + utility * 0.25 + robustness * 0.15
+            val score = if (explicitNegation) (rawScore - 30.0).coerceAtLeast(0.0) else rawScore
+            val note = when {
+                explicitNegation -> "Möglicher Widerspruch im gespeicherten Text – Prüfung erforderlich"
+                exactEvidence -> "Ähnliche Aussage in der Erinnerung gefunden"
+                relatedMemories.isNotEmpty() -> "Mit ${relatedMemories.size} Erinnerung(en) thematisch verknüpft"
+                else -> "Kein direkter Textwiderspruch in den geprüften Erinnerungen gefunden"
             }
-            val robustness = (92.0 - (generation * 6.0)).coerceAtLeast(62.0)
-            val score = novelty * 0.30 + coherence * 0.30 +
-                utility * 0.25 + robustness * 0.15
-
             val created = NexusCoreCandidate(
-                id = "core_candidate_$sequence",
-                statement = statement,
-                parentId = parent?.id,
-                generation = generation,
-                novelty = novelty,
-                coherence = coherence,
-                utility = utility,
-                robustness = robustness,
-                score = score,
-                left = left,
-                relation = relation,
-                right = right
+                id = "core_candidate_$sequence", statement = statement, parentId = parent?.id,
+                generation = generation, novelty = novelty, coherence = coherence, utility = utility,
+                robustness = robustness, score = score, left = left, relation = relation, right = right,
+                conflict = explicitNegation, validationNote = note
             )
             sequence++
             candidates.add(created)
             return created
         }
 
-        // Generation 1: initial relations are formed from the input concepts.
+        // Generation 1: candidate relations from task concepts.
         val seedParents = mutableListOf<NexusCoreCandidate>()
         outer@ for (i in concepts.indices) {
             for (j in concepts.indices) {
                 if (i == j) continue
                 val relation = relations[(i + j) % relations.size]
                 val created = addCandidate(concepts[i], relation, concepts[j], 1, null)
-                if (created != null) seedParents.add(created)
+                if (created != null && !created.conflict && created.score >= minimumScore) seedParents.add(created)
                 if (seedParents.size >= 6 || candidates.size >= maxCandidates) break@outer
             }
         }
 
-        // Generations 2..N: each generation is derived from accepted parents
-        // in the immediately preceding generation, not from the original input.
-        var currentParents = seedParents.filter { it.score >= minimumScore }
+        // Every later generation derives only from accepted parents of the previous generation.
+        var currentParents = seedParents
         var generation = 2
-        while (generation <= depthLimit &&
-            currentParents.isNotEmpty() &&
-            candidates.size < maxCandidates
-        ) {
+        while (generation <= depthLimit && currentParents.isNotEmpty() && candidates.size < maxCandidates) {
             val nextParents = mutableListOf<NexusCoreCandidate>()
             for (parent in currentParents) {
                 val bridge = bridges[(generation + candidates.size + parent.id.length) % bridges.size]
                 val relationIndex = (generation + parent.id.last().code) % relations.size
-
-                val first = addCandidate(
-                    parent.left,
-                    relations[relationIndex],
-                    bridge,
-                    generation,
-                    parent
-                )
-                if (first != null && first.score >= minimumScore) nextParents.add(first)
-
-                val second = addCandidate(
-                    bridge,
-                    parent.relation,
-                    parent.right,
-                    generation,
-                    parent
-                )
-                if (second != null && second.score >= minimumScore) nextParents.add(second)
-
-                // A third transformation tests whether reversing the relation
-                // produces a distinct follow-up hypothesis.
+                val first = addCandidate(parent.left, relations[relationIndex], bridge, generation, parent)
+                if (first != null && !first.conflict && first.score >= minimumScore) nextParents.add(first)
+                val second = addCandidate(bridge, parent.relation, parent.right, generation, parent)
+                if (second != null && !second.conflict && second.score >= minimumScore) nextParents.add(second)
                 val reverseRelation = relations[(relationIndex + 2) % relations.size]
-                val third = addCandidate(
-                    parent.right,
-                    reverseRelation,
-                    parent.left,
-                    generation,
-                    parent
-                )
-                if (third != null && third.score >= minimumScore) nextParents.add(third)
-
+                val third = addCandidate(parent.right, reverseRelation, parent.left, generation, parent)
+                if (third != null && !third.conflict && third.score >= minimumScore) nextParents.add(third)
                 if (candidates.size >= maxCandidates) break
             }
             currentParents = nextParents
             generation++
         }
 
-        val accepted = candidates.filter { it.score >= minimumScore }
+        val accepted = candidates.filter { !it.conflict && it.score >= minimumScore }
+        val conflicts = candidates.count { it.conflict }
         val reached = candidates.maxOfOrNull { it.generation } ?: 0
         val hasLineage = accepted.any { it.parentId != null }
         val decision = when {
             accepted.isEmpty() -> "REJECT"
+            conflicts > 0 -> "REVIEW_REQUIRED"
             reached >= depthLimit && hasLineage -> "RECURSION_COMPLETE"
             hasLineage -> "EXPLORE_FURTHER"
             else -> "ACCEPT"
         }
         val explanation = when (decision) {
-            "REJECT" -> "Kein Kandidat erreicht den heuristischen Mindestwert von $minimumScore."
-            "RECURSION_COMPLETE" -> "Die begrenzte Rekursion hat Generation $reached erreicht. Folge-Kandidaten wurden aus akzeptierten Eltern abgeleitet."
-            "EXPLORE_FURTHER" -> "Es wurden Folge-Kandidaten erzeugt. Eine weitere Generation wäre innerhalb des Limits möglich."
+            "REJECT" -> "Kein widerspruchsfreier Kandidat erreicht den heuristischen Mindestwert von $minimumScore."
+            "REVIEW_REQUIRED" -> "$conflicts Kandidat(en) zeigen mögliche Widersprüche im gespeicherten Text. Bitte manuell prüfen."
+            "RECURSION_COMPLETE" -> "Die begrenzte Rekursion hat Generation $reached erreicht. Folge-Kandidaten stammen aus geprüften Eltern."
+            "EXPLORE_FURTHER" -> "Es wurden geprüfte Folge-Kandidaten erzeugt. Eine weitere Generation wäre innerhalb des Limits möglich."
             else -> "Die Ausgangsgeneration enthält geeignete Kandidaten; es entstand noch keine akzeptierte Folgegeneration."
         }
+        return NexusCoreReport(candidates, accepted, decision, explanation, memories.size, reached, conflicts, buildMemoryLinks(memories))
+    }
 
-        return NexusCoreReport(candidates, accepted, decision, explanation, memories.size, reached)
+    private fun buildMemoryLinks(memories: List<NexusMemoryEntry>): List<String> {
+        val links = mutableListOf<String>()
+        for (i in memories.indices) {
+            for (j in i + 1 until memories.size) {
+                val first = memories[i].concepts.map { it.lowercase(Locale.ROOT) }.toSet()
+                val second = memories[j].concepts.map { it.lowercase(Locale.ROOT) }.toSet()
+                val shared = first.intersect(second)
+                if (shared.size >= 2) {
+                    links.add("${memories[i].title} ↔ ${memories[j].title} (${shared.take(4).joinToString(", ")})")
+                }
+                if (links.size >= 8) return links
+            }
+        }
+        return links
     }
 }
+
 private fun nexusExtractConcepts(text: String): List<String> {
     val ignored = setOf(
         "aber", "auch", "oder", "und", "der", "die", "das", "ein", "eine",
@@ -450,6 +424,8 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     appendLine("ERKLÄRUNG: ${report.explanation}")
                                     appendLine("VERWENDETE ERINNERUNGEN: ${report.memoryUsed}")
                                     appendLine("GENERATIONSTIEFE: ${report.depthReached}")
+                                    appendLine("MÖGLICHE WIDERSPRÜCHE: ${report.conflictCount}")
+                                    report.memoryLinks.forEach { appendLine("GEDÄCHTNISBEZIEHUNG: $it") }
                                     appendLine()
                                     report.accepted.forEachIndexed { index, candidate ->
                                         appendLine("${index + 1}. ${candidate.statement}")
@@ -473,12 +449,17 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Text("ENTSCHEIDUNG: ${report.decision}", color = cyan, fontWeight = FontWeight.Bold)
                         Text(report.explanation, color = Color.LightGray)
                         Text("Kandidaten: ${report.candidates.size} • Akzeptiert: ${report.accepted.size} • Erinnerungen genutzt: ${report.memoryUsed}", color = Color.LightGray)
+                        Text("Mögliche Widersprüche: ${report.conflictCount}", color = if (report.conflictCount > 0) Color(0xFFFFC875) else Color.LightGray)
+                        if (report.memoryLinks.isNotEmpty()) {
+                            Text("GEDÄCHTNISBEZIEHUNGEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                            report.memoryLinks.forEach { link -> Text("• $link", color = Color.LightGray, style = MaterialTheme.typography.bodySmall) }
+                        }
                         report.candidates.forEach { candidate ->
                             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2A40))) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(candidate.statement, color = Color.White, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Neuheit ${candidate.novelty.toInt()} • Kohärenz ${candidate.coherence.toInt()} • Nutzen ${candidate.utility.toInt()} • Score ${"%.1f".format(Locale.ROOT, candidate.score)}",
+                                        "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Score ${"%.1f".format(Locale.ROOT, candidate.score)} • ${candidate.validationNote}",
                                         color = Color.LightGray,
                                         style = MaterialTheme.typography.bodySmall
                                     )
