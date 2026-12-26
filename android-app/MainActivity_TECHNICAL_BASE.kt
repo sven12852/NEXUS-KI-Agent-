@@ -555,8 +555,8 @@ private class NexusIntegratedCore(
                             "Folgehypothese (stabilisierend): Geprüfte gespeicherte Erfahrungen begrenzen Regeländerungen auf Anpassungen mit nachgewiesenem Nutzen.",
                             "STABILIZING", "FEEDBACK_RULES")
                     } else {
-                        addCandidate("Gespeicherte Erfahrung", "verändert", "veränderbare Regel", generation, parent,
-                            "Folgehypothese (destabilisierend): Ungeprüfte gespeicherte Erfahrungen können veränderbare Regeln in eine fehlerhafte Richtung verschieben.",
+                        addCandidate("Gespeicherte Erfahrung", "destabilisiert", "Rückkopplung", generation, parent,
+                            "Folgehypothese (destabilisierend): Ungeprüfte oder verzerrte gespeicherte Erfahrungen speisen fehlerhafte Signale in die Rückkopplung ein und können dadurch die nächste Regelanpassung verschlechtern.",
                             "DESTABILIZING", "FEEDBACK_RULES")
                     }
                     if (child != null && !child.conflict && child.score >= minimumScore) nextParents.add(child)
@@ -568,8 +568,8 @@ private class NexusIntegratedCore(
                             "Folgehypothese Generation 3 (stabilisierend): Anpassungen begrenzen Regeländerungen auf unabhängig bestätigte Verbesserungen; ungeprüfte Änderungen werden zurückgehalten.",
                             "STABILIZING", "FEEDBACK_RULES")
                     } else {
-                        addCandidate("Dynamik", "verändert", "veränderbare Regel", generation, parent,
-                            "Folgehypothese Generation 3 (destabilisierend): Fehlerverstärkende Dynamik verändert veränderbare Regeln erneut und kann die Abweichung im nächsten Rückkopplungszyklus vergrößern.",
+                        addCandidate("Dynamik", "destabilisiert", "veränderbare Regel", generation, parent,
+                            "Folgehypothese Generation 3 (destabilisierend): Eine durch ungeprüfte Erfahrungen verstärkte Dynamik destabilisiert die veränderbare Regel erneut; dadurch kann die Fehlerabweichung im folgenden Rückkopplungszyklus weiter wachsen.",
                             "DESTABILIZING", "FEEDBACK_RULES")
                     }
                     if (grandchild != null && !grandchild.conflict && grandchild.score >= minimumScore) nextParents.add(grandchild)
