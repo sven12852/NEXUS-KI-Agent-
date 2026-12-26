@@ -407,14 +407,16 @@ private class NexusExperienceArchive(context: Context) :
             "SELECT COALESCE(MAX(archive_version), 0) FROM experience_versions WHERE entry_id = ?",
             arrayOf(entry.id)
         )
-        val nextVersion = try { if (cursor.moveToFirst()) cursor.getInt(0) + 1 else 1 }
-            finally { cursor.close() }
+        val nextVersion = try {
+            maxOf(if (cursor.moveToFirst()) cursor.getInt(0) + 1 else 1, entry.version)
+        } finally { cursor.close() }
+        val archivedSnapshot = entry.copy(version = nextVersion)
         val values = ContentValues().apply {
             put("entry_id", entry.id)
             put("archive_version", nextVersion)
             put("recorded_at", System.currentTimeMillis())
             put("reason", reason.take(300))
-            put("snapshot", encode(entry))
+            put("snapshot", encode(archivedSnapshot))
         }
         db.insertOrThrow("experience_versions", null, values)
         return nextVersion
