@@ -55,6 +55,10 @@ import java.util.Date
 import java.util.Locale
 import java.util.Random
 import java.util.UUID
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import androidx.activity.result.contract.ActivityResultContracts
 
 private const val NEXUS_BRIDGE_URL =
     "https://nexus-ai-bridge.gebaeude-service-mueller.workers.dev/analyze"
@@ -76,12 +80,68 @@ private fun nexusInferEvidenceType(source: String, type: String): String = when 
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingNexusZip: ByteArray? = null
+    private val createNexusZip = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val bytes = pendingNexusZip
+        pendingNexusZip = null
+        if (uri != null && bytes != null) {
+            try {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw IllegalStateException("Datei konnte nicht geöffnet werden")
+                Toast.makeText(this, "NEXUS-Speicherexport als ZIP gespeichert.", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "ZIP-Export fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}", Toast.LENGTH_LONG).show()
+            }
+        } else Toast.makeText(this, "ZIP-Speicherung abgebrochen.", Toast.LENGTH_SHORT).show()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { NexusIntegratedApp(applicationContext) }
+        setContent {
+            NexusIntegratedApp(applicationContext) { zipBytes ->
+                pendingNexusZip = zipBytes
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
+                createNexusZip.launch("NEXUS_Speicherexport_${stamp}.zip")
+            }
+        }
     }
 }
 
+private fun nexusCreateMemoryZip(jsonText: String): ByteArray {
+    val root = JSONObject(jsonText)
+    val files = linkedMapOf<String, String>()
+    fun addArrayFile(fileName: String, key: String) {
+        files[fileName] = JSONObject().put("exportFormat", "NEXUS_COMPLETE_MEMORY_EXPORT_V1")
+            .put("createdAt", root.optLong("createdAt"))
+            .put("data", root.optJSONArray(key) ?: JSONArray()).toString(2)
+    }
+    val memory = JSONObject().put("exportFormat", "NEXUS_COMPLETE_MEMORY_EXPORT_V1")
+        .put("createdAt", root.optLong("createdAt"))
+        .put("counts", root.optJSONObject("counts") ?: JSONObject())
+        .put("experienceArchive", root.optJSONArray("experienceArchive") ?: JSONArray())
+        .put("activeEntries", root.optJSONArray("activeEntries") ?: JSONArray())
+    files["nexus_memory.json"] = memory.toString(2)
+    addArrayFile("relations.json", "relations")
+    addArrayFile("events.json", "events")
+    addArrayFile("reviews.json", "evidenceReviewHistory")
+    addArrayFile("experiments.json", "experiments")
+    addArrayFile("simulations.json", "experimentSimulations")
+    addArrayFile("hypotheses.json", "hypotheses")
+    addArrayFile("rule_proposals.json", "ruleProposals")
+    val manifest = JSONObject().put("format", "NEXUS_COMPLETE_MEMORY_ZIP_V1")
+        .put("createdAt", root.optLong("createdAt"))
+        .put("counts", root.optJSONObject("counts") ?: JSONObject())
+        .put("files", JSONArray(files.keys.toList()))
+        .put("security", "API-Schlüssel und Bridge-Token sind nicht enthalten.")
+    files["manifest.json"] = manifest.toString(2)
+    val output = ByteArrayOutputStream()
+    ZipOutputStream(output).use { zip ->
+        files.forEach { (name, content) ->
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(content.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+    }
+    return output.toByteArray()
+}
 private data class NexusMemoryEntry(
     val id: String, val timestamp: Long, val type: String, val title: String,
     val content: String, val concepts: List<String>, val version: Int,
@@ -1757,7 +1817,7 @@ private fun runNexusIntegrityTests(memory: NexusLivingMemory): List<NexusIntegri
 }
 
 @Composable
-private fun NexusIntegratedApp(appContext: Context) {
+private fun NexusIntegratedApp(appContext: Context, onCreateZip: (ByteArray) -> Unit) {
     val memory = remember { NexusLivingMemory(appContext) }
     val entries = remember { mutableStateListOf<NexusMemoryEntry>().apply { addAll(memory.load()) } }
     val relations = remember { mutableStateListOf<NexusMemoryRelation>().apply { addAll(memory.loadRelations()) } }
@@ -2855,17 +2915,14 @@ private fun NexusIntegratedApp(appContext: Context) {
                     OutlinedButton(
                         onClick = {
                             try {
-                                val completeExport = memory.exportCompleteMemoryJson()
-                                val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS vollständiger Speicherexport", completeExport))
-                                Toast.makeText(appContext, "Gesamter Speicherinhalt kopiert. Bitte hier einfügen.", Toast.LENGTH_LONG).show()
+                                onCreateZip(nexusCreateMemoryZip(memory.exportCompleteMemoryJson()))
                             } catch (e: Exception) {
-                                Toast.makeText(appContext, "Speicherexport fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}", Toast.LENGTH_LONG).show()
+                                Toast.makeText(appContext, "ZIP-Export fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}", Toast.LENGTH_LONG).show()
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("GESAMTEN SPEICHER KOPIEREN") }
-                    Text("Export umfasst das vollständige lokale Erfahrungsarchiv und die gespeicherten Beziehungen, Ereignisse, Prüfverläufe, Experimente, Simulationen, Hypothesen und Regelvorschläge. Zugangsschlüssel werden nicht exportiert.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                    ) { Text("GESAMTEN SPEICHER ALS ZIP EXPORTIEREN") }
+                    Text("Erstellt eine ZIP-Datei mit getrennten JSON-Dateien für Erfahrungen und Archiv, Beziehungen, Ereignisse, Prüfverläufe, Experimente, Simulationen, Hypothesen und Regelvorschläge. Android fragt nach dem Speicherort. Zugangsschlüssel werden nicht exportiert.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                     val qualityRelations = memory.qualityRelations()
                     Text("Aktiver Index: ${entries.size} / $NEXUS_MEMORY_LIMIT • Archivversionen: ${memory.archivedExperienceCount()} • Historische Beziehungen: ${relations.size} • Qualitätsbeziehungen: ${qualityRelations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
                     val comparisons = memory.recentExperienceComparisons(5)
