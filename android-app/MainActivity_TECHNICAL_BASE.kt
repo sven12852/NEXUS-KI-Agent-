@@ -1404,7 +1404,7 @@ private fun NexusIntegratedApp(appContext: Context) {
 
                 NexusPanel("REGEL-SANDBOX 1.0 — NUR VORSCHLÄGE") {
                     Text(
-                        "Regeländerungen werden hier ausschließlich als versionierte Vorschläge gespeichert. NEXUS führt sie nicht aus und verändert weder Programmcode noch Sicherheitsgrenzen. Freigabe erfordert einen externen Test und eine menschliche Entscheidung.",
+                        "Regeländerungen werden hier ausschließlich als eindeutig protokollierte Vorschläge gespeichert. NEXUS führt sie nicht aus und verändert weder Programmcode noch Sicherheitsgrenzen. Freigabe erfordert einen externen Test und eine menschliche Entscheidung.",
                         color = Color(0xFFFFC875)
                     )
                     OutlinedTextField(value = proposalHypothesisId, onValueChange = { proposalHypothesisId = it },
@@ -1435,7 +1435,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     )
                                 )
                                 refreshEntries()
-                                status = "REGELVORSCHLAG VERSIONIERT GESPEICHERT — NICHT AUSGEFÜHRT"
+                                status = "REGELVORSCHLAG PROTOKOLLIERT — NICHT AUSGEFÜHRT"
                                 proposalHypothesisId = ""
                                 proposalChange = ""
                                 proposalRationale = ""
