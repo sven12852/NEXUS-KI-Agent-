@@ -89,6 +89,38 @@ private data class NexusRuleProposal(
     val status: String, val createdAt: Long
 )
 
+private data class NexusHypothesisSimilarity(
+    val first: NexusHypothesisRecord,
+    val second: NexusHypothesisRecord,
+    val score: Double
+)
+
+private fun nexusHypothesisTokens(statement: String): Set<String> {
+    val stopWords = setOf(
+        "aber", "alle", "als", "also", "am", "an", "and", "auf", "aus", "bei",
+        "beim", "bis", "das", "dass", "dem", "den", "der", "des", "die", "dies",
+        "durch", "ein", "eine", "einem", "einen", "einer", "eines", "er", "es",
+        "für", "hat", "haben", "im", "in", "ist", "kann", "mit", "nicht", "oder",
+        "sich", "sie", "sind", "the", "über", "und", "von", "vor", "was", "werden",
+        "wie", "wird", "zu", "zum", "zur"
+    )
+    return statement.lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .split(Regex("\\s+"))
+        .filter { it.length >= 3 && it !in stopWords }
+        .toSet()
+}
+
+private fun nexusHypothesisTextSimilarity(first: String, second: String): Double {
+    val a = nexusHypothesisTokens(first)
+    val b = nexusHypothesisTokens(second)
+    if (a.size < 5 || b.size < 5) return 0.0
+    val intersection = a.intersect(b).size
+    if (intersection < 5) return 0.0
+    val union = a.union(b).size
+    return if (union == 0) 0.0 else intersection.toDouble() / union.toDouble()
+}
+
 private fun nexusStableHypothesisId(statement: String): String {
     val normalized = statement.lowercase(Locale.ROOT)
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
@@ -370,6 +402,23 @@ private class NexusLivingMemory(context: Context) {
                 }
             }.sortedByDescending { it.lastSeenAt }
         } catch (_: Exception) { emptyList() }
+    }
+
+    fun findSimilarHypotheses(threshold: Double = 0.72): List<NexusHypothesisSimilarity> {
+        val records = loadHypotheses()
+        val matches = mutableListOf<NexusHypothesisSimilarity>()
+        for (i in 0 until records.size) {
+            for (j in i + 1 until records.size) {
+                val first = records[i]
+                val second = records[j]
+                if (first.id == second.id) continue
+                val similarity = nexusHypothesisTextSimilarity(first.statement, second.statement)
+                if (similarity >= threshold) {
+                    matches.add(NexusHypothesisSimilarity(first, second, similarity))
+                }
+            }
+        }
+        return matches.sortedByDescending { it.score }
     }
 
     @Synchronized fun saveHypothesis(record: NexusHypothesisRecord) {
@@ -1047,6 +1096,15 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 appendLine("Qualitätsbeziehungen (unabhängige Quellen): " + memory.qualityRelations().size)
                                 appendLine("Gespeicherte Experimentprotokolle: " + experiments.size)
                                 appendLine("Registrierte Hypothesen: " + hypotheses.size)
+                                val similarHypotheses = memory.findSimilarHypotheses()
+                                appendLine("Mögliche Text-Dubletten zur Prüfung: " + similarHypotheses.size)
+                                similarHypotheses.take(5).forEach { match ->
+                                    appendLine("ÄHNLICHKEIT " + "%.0f".format(Locale.ROOT, match.score * 100.0) +
+                                        "% | " + match.first.id + " ↔ " + match.second.id)
+                                    appendLine("A: " + match.first.statement.take(180))
+                                    appendLine("B: " + match.second.statement.take(180))
+                                }
+                                appendLine("Hinweis: Textähnlichkeit ist kein Bedeutungs- oder Wahrheitsnachweis; keine automatische Zusammenführung.")
                                 appendLine("Regeländerungsvorschläge (Sandbox): " + ruleProposals.size)
                                 hypotheses.take(20).forEach { hypothesis ->
                                     appendLine("HYPOTHESE " + hypothesis.id + " v" + hypothesis.version +
