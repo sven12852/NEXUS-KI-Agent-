@@ -55,6 +55,8 @@ private const val NEXUS_BRIDGE_URL =
 private const val NEXUS_PREFS = "nexus_living_memory"
 private const val NEXUS_ENTRIES = "entries"
 private const val NEXUS_MEMORY_LIMIT = 300
+// Safety cap: keep recursion at three generations until dedicated regression tests justify a change.
+private const val NEXUS_CORE_MAX_DEPTH = 3
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -551,7 +553,7 @@ private fun nexusRelationFor(left: String, right: String, index: Int): String? {
 
 private class NexusIntegratedCore(
     private val maxCandidates: Int = 24,
-    private val maxDepth: Int = 3,
+    private val maxDepth: Int = NEXUS_CORE_MAX_DEPTH,
     private val minimumScore: Double = 72.0
 ) {
     fun run(input: String, memories: List<NexusMemoryEntry>, requestedDepth: Int): NexusCoreReport {
@@ -1222,8 +1224,8 @@ private fun NexusIntegratedApp(appContext: Context) {
                     androidx.compose.material3.Slider(
                         value = depth,
                         onValueChange = { depth = it },
-                        valueRange = 1f..3f,
-                        steps = 1
+                        valueRange = 1f..NEXUS_CORE_MAX_DEPTH.toFloat(),
+                        steps = (NEXUS_CORE_MAX_DEPTH - 2).coerceAtLeast(0)
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(checked = autoSave, onCheckedChange = { autoSave = it })
