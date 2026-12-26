@@ -58,6 +58,17 @@ private const val NEXUS_MEMORY_LIMIT = 300
 // Safety cap: keep recursion at three generations until dedicated regression tests justify a change.
 private const val NEXUS_CORE_MAX_DEPTH = 3
 
+private fun nexusInferEvidenceType(source: String, type: String): String = when (source) {
+    "OPENAI_API" -> "KI_AUSGABE"
+    "USER_NOTE" -> "MANUELLE_EINSCHAETZUNG"
+    "EXTERNAL_OBSERVATION" -> "BEOBACHTUNG"
+    "EXPERIMENT_RESULT" -> "EXPERIMENTSDATEN"
+    "NEXUS_EVOLUTION_ENGINE" -> "HEURISTIK"
+    "CORE_OR_USER" -> if (type.contains("CORE", true) || type.contains("EVOLUTION", true)) "HEURISTIK" else "UNKLAR"
+    "LEGACY_MIGRATION" -> "ALTbestand"
+    else -> "UNKLAR"
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,7 +81,11 @@ private data class NexusMemoryEntry(
     val content: String, val concepts: List<String>, val version: Int,
     val layer: String = "EXPERIENCE", val status: String = "ACTIVE",
     val confidence: Double = 0.5, val source: String = "LEGACY_MIGRATION",
-    val parentIds: List<String> = emptyList(), val updatedAt: Long = timestamp
+    val parentIds: List<String> = emptyList(), val updatedAt: Long = timestamp,
+    val evidenceType: String = "UNKLAR",
+    val evidenceMethod: String = "NICHT_DOKUMENTIERT",
+    val evidenceReference: String = "",
+    val reviewStatus: String = "UNGEPRUEFT"
 )
 
 private data class NexusExperimentRecord(
@@ -206,7 +221,13 @@ private class NexusLivingMemory(context: Context) {
                         status = obj.optString("status", "ACTIVE"),
                         confidence = obj.optDouble("confidence", 0.5).coerceIn(0.0, 1.0),
                         source = obj.optString("source", "LEGACY_MIGRATION"),
-                        parentIds = parents, updatedAt = obj.optLong("updatedAt", stamp)
+                        parentIds = parents, updatedAt = obj.optLong("updatedAt", stamp),
+                        evidenceType = obj.optString("evidenceType").ifBlank {
+                            nexusInferEvidenceType(obj.optString("source", "LEGACY_MIGRATION"), kind)
+                        },
+                        evidenceMethod = obj.optString("evidenceMethod", "NICHT_DOKUMENTIERT"),
+                        evidenceReference = obj.optString("evidenceReference", ""),
+                        reviewStatus = obj.optString("reviewStatus", "UNGEPRUEFT")
                     ))
                 }
             }.sortedByDescending { it.timestamp }
@@ -227,7 +248,11 @@ private class NexusLivingMemory(context: Context) {
                 .put("version", item.version).put("layer", item.layer)
                 .put("status", item.status).put("confidence", item.confidence)
                 .put("source", item.source).put("parentIds", parents)
-                .put("updatedAt", item.updatedAt))
+                .put("updatedAt", item.updatedAt)
+                .put("evidenceType", item.evidenceType)
+                .put("evidenceMethod", item.evidenceMethod)
+                .put("evidenceReference", item.evidenceReference)
+                .put("reviewStatus", item.reviewStatus))
         }
         prefs.edit().putString(NEXUS_ENTRIES, array.toString()).apply()
     }
@@ -239,7 +264,9 @@ private class NexusLivingMemory(context: Context) {
             var needs = false
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
-                if (!obj.has("layer") || !obj.has("status") || !obj.has("confidence")) {
+                if (!obj.has("layer") || !obj.has("status") || !obj.has("confidence") ||
+                    !obj.has("evidenceType") || !obj.has("evidenceMethod") ||
+                    !obj.has("evidenceReference") || !obj.has("reviewStatus")) {
                     needs = true
                     break
                 }
@@ -1045,7 +1072,11 @@ private fun NexusIntegratedApp(appContext: Context) {
                 else -> "ACTIVE"
             },
             confidence = confidence.coerceIn(0.0, 1.0), source = source,
-            parentIds = parentIds, updatedAt = System.currentTimeMillis()
+            parentIds = parentIds, updatedAt = System.currentTimeMillis(),
+            evidenceType = nexusInferEvidenceType(source, type),
+            evidenceMethod = "NICHT_DOKUMENTIERT",
+            evidenceReference = "",
+            reviewStatus = "UNGEPRUEFT"
         )
         memory.save(entry)
         refreshEntries()
@@ -1096,6 +1127,12 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 appendLine("Gesamteinträge: " + entries.size + " / " + NEXUS_MEMORY_LIMIT)
                                 appendLine("Historische Beziehungen: " + relations.size)
                                 appendLine("Qualitätsbeziehungen (unabhängige Quellen): " + memory.qualityRelations().size)
+                                appendLine("Evidenz-Herkunft:")
+                                entries.groupingBy { it.evidenceType }.eachCount().toSortedMap().forEach { (kind, count) ->
+                                    appendLine("• " + kind + ": " + count)
+                                }
+                                appendLine("Ungeprüfte Einträge: " + entries.count { it.reviewStatus == "UNGEPRUEFT" })
+                                appendLine("Hinweis: Herkunftskategorien beschreiben den Eintragstyp, sie bestätigen weder Quelle noch Wahrheit.")
                                 appendLine("Gespeicherte Experimentprotokolle: " + experiments.size)
                                 appendLine("Registrierte Hypothesen: " + hypotheses.size)
                                 val similarHypotheses = memory.findSimilarHypotheses()
