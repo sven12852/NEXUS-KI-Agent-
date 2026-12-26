@@ -184,7 +184,11 @@ private class NexusLivingMemory(context: Context) {
                 "auswertung", "widersprüche", "generation", "erinnerungen", "verwendete",
                 "mögliche", "hypothesen", "neue", "untersuche", "untersuchung"
             ) }
-            if (distinctive.size >= 3 && !entry.title.equals(old.title, true)) {
+            val sameReportFamily = old.type == entry.type && old.title.equals(entry.title, true)
+            val alreadyLinked = loadRelations().any { relation ->
+                relation.type == "THEMATIC_SIMILARITY" && setOf(relation.fromId, relation.toId) == setOf(entry.id, old.id)
+            }
+            if (distinctive.size >= 4 && !entry.title.equals(old.title, true) && !sameReportFamily && !alreadyLinked) {
                 val base = minOf(entry.concepts.toSet().size, old.concepts.toSet().size).coerceAtLeast(1)
                 additions.add(NexusMemoryRelation(
                     UUID.randomUUID().toString(), entry.id, old.id, "THEMATIC_SIMILARITY",
@@ -193,9 +197,10 @@ private class NexusLivingMemory(context: Context) {
                 ))
             }
         }
+        val selectedAdditions = additions.sortedByDescending { it.strength }.take(3)
         writeEntries(listOf(entry) + oldEntries)
-        if (additions.isNotEmpty()) {
-            val all = (loadRelations() + additions).distinctBy {
+        if (selectedAdditions.isNotEmpty()) {
+            val all = (loadRelations() + selectedAdditions).distinctBy {
                 listOf(it.fromId, it.toId, it.type).sorted().joinToString("|")
             }.takeLast(relationLimit)
             writeRelations(all)
@@ -297,6 +302,7 @@ private data class NexusCoreCandidate(
     val score: Double, val left: String, val relation: String, val right: String,
     val conflict: Boolean, val validationNote: String,
     val prerequisite: String = "Voraussetzung nicht empirisch geprüft",
+    val mechanism: String = "Wirkmechanismus nicht spezifiziert",
     val expectedEffect: String = "Mögliche Folge, keine bestätigte Wirkung",
     val counterCondition: String = "Gegenbedingung noch offen",
     val scenarioPolarity: String = "NONE",
@@ -403,25 +409,37 @@ private class NexusIntegratedCore(
             val robustness = (92.0 - generation * 6.0).coerceAtLeast(62.0)
             val rawScore = novelty * 0.30 + coherence * 0.30 + utility * 0.25 + robustness * 0.15
             val score = if (explicitNegation) (rawScore - 30.0).coerceAtLeast(0.0) else rawScore
-            val causalPrerequisite = when (leftRole) {
-                "PROCESS" -> "Der Prozess ${left} muss im System wirksam sein"
-                "ENTITY" -> "Die Komponente ${left} muss vorhanden und funktionsfähig sein"
-                else -> "Voraussetzung für ${left} ungeklärt"
+            val causalPrerequisite = when (relation) {
+                "stabilisiert" -> "Eine Rückkopplung zu ${right} muss Abweichungen erfassen können"
+                "destabilisiert" -> "${left} muss auf ${right} zurückwirken können und Fehler dürfen ungeprüft weitergegeben werden"
+                "ermöglicht" -> "${left} muss verfügbar sein und ein wirksamer Übertragungsweg zu ${right} bestehen"
+                "begrenzt" -> "Für ${right} muss eine wirksame Grenze oder knappe Ressource bestehen"
+                "verändert" -> "${left} muss den Zustand oder die Regeln von ${right} beeinflussen können"
+                else -> "Zwischen ${left} und ${right} muss eine wirksame Kopplung bestehen"
+            }
+            val causalMechanism = when (relation) {
+                "stabilisiert" -> "Abweichungen von ${right} werden erkannt und durch korrigierende Rückkopplung verringert"
+                "destabilisiert" -> "Fehler in ${left} werden in ${right} zurückgespeist und können sich dadurch verstärken"
+                "ermöglicht" -> "${left} stellt eine Ressource, Information oder Handlungsmöglichkeit für ${right} bereit"
+                "begrenzt" -> "${left} schränkt verfügbare Zustände oder Handlungen von ${right} ein"
+                "verändert" -> "${left} verändert eine Zustandsgröße oder Regel von ${right}"
+                else -> "${left} wirkt über eine Kopplung auf den Zustand von ${right} ein"
             }
             val causalEffect = when (relation) {
-                "ermöglicht" -> "${right} könnte dadurch ermöglicht werden"
-                "begrenzt" -> "${right} könnte eingeschränkt werden"
-                "stabilisiert" -> "${right} könnte stabilisiert werden"
-                "destabilisiert" -> "${right} könnte destabilisiert werden"
-                "verändert" -> "${right} könnte sich verändern"
-                else -> "${right} könnte beeinflusst werden"
+                "ermöglicht" -> "${right} könnte unter diesen Bedingungen verfügbar oder ausführbar werden"
+                "begrenzt" -> "Der Handlungsspielraum oder die Ausprägung von ${right} könnte abnehmen"
+                "stabilisiert" -> "Abweichungen in ${right} könnten kleiner oder seltener werden"
+                "destabilisiert" -> "Abweichungen in ${right} könnten größer oder häufiger werden"
+                "verändert" -> "Der Zustand oder die Ausprägung von ${right} könnte sich ändern"
+                else -> "Der Zustand von ${right} könnte sich abhängig von der Kopplungsstärke verschieben"
             }
             val counterCondition = when (relation) {
-                "ermöglicht" -> "Wenn die Voraussetzung fehlt oder ein anderer Engpass dominiert"
-                "begrenzt" -> "Wenn Ausgleichsmechanismen die Begrenzung kompensieren"
-                "stabilisiert" -> "Wenn Rückkopplung fehlerhaft oder verzögert ist"
-                "destabilisiert" -> "Wenn Prüfung und Korrektur die Verstärkung unterbrechen"
-                else -> "Wenn Kontext oder Randbedingungen den Zusammenhang umkehren"
+                "ermöglicht" -> "Der Übertragungsweg ist blockiert, ${left} fehlt oder ${right} besitzt keine Aufnahmefähigkeit"
+                "begrenzt" -> "Redundanz, Reserven oder Ausgleichsmechanismen kompensieren die Begrenzung"
+                "stabilisiert" -> "Die Rückmeldung ist verzögert, falsch kalibriert oder korrigiert in die falsche Richtung"
+                "destabilisiert" -> "Filterung, Dämpfung oder rechtzeitige Korrektur unterbrechen die Fehlerverstärkung"
+                "verändert" -> "${right} ist gegenüber ${left} abgeschirmt oder die Kopplung ist zu schwach"
+                else -> "Die Kopplung ist schwach, verrauscht oder wird durch einen stärkeren Gegeneffekt aufgehoben"
             }
             val evidenceNote = when {
                 explicitNegation -> "Möglicher Widerspruch im gespeicherten Text – Prüfung erforderlich"
@@ -429,13 +447,13 @@ private class NexusIntegratedCore(
                 relatedMemories.isNotEmpty() -> "Thematischer Erinnerungskontext (${relatedMemories.size}) – kein direkter Beleg"
                 else -> "Keine direkte Textstütze gefunden; Aussage bleibt eine unbestätigte Hypothese"
             }
-            val note = "Voraussetzung: $causalPrerequisite. Erwartete Folge: $causalEffect. Gegenbedingung: $counterCondition. Evidenz: $evidenceNote"
+            val note = "Regelbasierte Interpretationshypothese – ungeprüft. Voraussetzung: $causalPrerequisite. Mechanismus: $causalMechanism. Erwartete Folge: $causalEffect. Gegenbedingung: $counterCondition. Evidenz: $evidenceNote"
             val created = NexusCoreCandidate(
                 id = "core_candidate_$sequence", statement = statement, parentId = parent?.id,
                 generation = generation, novelty = novelty, coherence = coherence, utility = utility,
                 robustness = robustness, score = score, left = left, relation = relation, right = right,
                 conflict = explicitNegation, validationNote = note,
-                prerequisite = causalPrerequisite, expectedEffect = causalEffect, counterCondition = counterCondition,
+                prerequisite = causalPrerequisite, mechanism = causalMechanism, expectedEffect = causalEffect, counterCondition = counterCondition,
                 scenarioPolarity = scenarioPolarity, scenarioGroup = scenarioGroup
             )
             sequence++
@@ -558,7 +576,7 @@ private class NexusEvolutionEngine {
         val previousStatements = latest?.let { extractStatements(it.content) } ?: emptyList()
         val allPrevious = ordered.flatMap { extractStatements(it.content) }
         val newItems = currentStatements.filter { item ->
-            previousStatements.none { it.equals(item, true) }
+            allPrevious.none { it.equals(item, true) }
         }
         val recurring = currentStatements.filter { item ->
             allPrevious.any { it.equals(item, true) }
@@ -574,7 +592,7 @@ private class NexusEvolutionEngine {
         val insights = mutableListOf<String>()
         if (ordered.isEmpty()) insights.add("Ausgangsbasis erstellt: Dieser CORE-Zyklus ist der erste gespeicherte Vergleichspunkt.")
         else {
-            insights.add(newItems.size.toString() + " neue akzeptierte Hypothese(n) gegenüber dem letzten Zyklus.")
+            insights.add(newItems.size.toString() + " erstmals in den gespeicherten CORE-Zyklen auftretende akzeptierte Hypothese(n).")
             insights.add(recurring.size.toString() + " Hypothese(n) sind in früheren Zyklen erneut aufgetaucht.")
             insights.add(changed.size.toString() + " frühere Hypothese(n) sind im aktuellen Zyklus nicht erneut vertreten.")
             if (scoreTrend != null) insights.add("Mittlerer Score: " + signed(scoreTrend) + " Punkte gegenüber dem letzten Zyklus.")
@@ -985,7 +1003,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     Text(candidate.statement, color = Color.White, fontWeight = FontWeight.SemiBold)
                                     if (candidate.scenarioPolarity != "NONE") Text("SZENARIO: ${candidate.scenarioPolarity} • Paar: ${candidate.scenarioGroup}", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelSmall)
                                     Text(
-                                        "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Score ${"%.1f".format(Locale.ROOT, candidate.score)}\nVoraussetzung: ${candidate.prerequisite}\nErwartete Folge: ${candidate.expectedEffect}\nGegenbedingung: ${candidate.counterCondition}\nEvidenz: ${candidate.validationNote.substringAfter("Evidenz: ")}",
+                                        "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Score ${"%.1f".format(Locale.ROOT, candidate.score)}\nVoraussetzung: ${candidate.prerequisite}\nMechanismus: ${candidate.mechanism}\nErwartete Folge: ${candidate.expectedEffect}\nGegenbedingung: ${candidate.counterCondition}\nEvidenz: ${candidate.validationNote.substringAfter("Evidenz: ")}",
                                         color = Color.LightGray,
                                         style = MaterialTheme.typography.bodySmall
                                     )
@@ -1006,7 +1024,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                         evolution.conflictTrend?.let { Text("Widerspruchs-Trend: " + (if (it > 0) "+" else "") + it, color = Color.LightGray) }
                         evolution.insights.forEach { Text("• " + it, color = Color.LightGray, style = MaterialTheme.typography.bodySmall) }
                         if (evolution.newHypotheses.isNotEmpty()) {
-                            Text("NEUE HYPOTHESEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                            Text("ERSTMALS AUFGETRETENE HYPOTHESEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
                             evolution.newHypotheses.take(5).forEach { Text("＋ " + it, color = Color.LightGray, style = MaterialTheme.typography.bodySmall) }
                         }
                         if (evolution.recurringHypotheses.isNotEmpty()) {
