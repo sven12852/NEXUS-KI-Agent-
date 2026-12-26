@@ -179,11 +179,16 @@ private class NexusLivingMemory(context: Context) {
             if (old.id == entry.id) return@forEach
             val shared = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet()
                 .intersect(old.concepts.map { it.lowercase(Locale.ROOT) }.toSet())
-            if (shared.size >= 2) {
+            val distinctive = shared.filterNot { it in setOf(
+                "core", "zyklus", "entscheidung", "kandidaten", "score", "bericht",
+                "auswertung", "widersprüche", "generation", "erinnerungen", "verwendete",
+                "mögliche", "hypothesen", "neue", "untersuche", "untersuchung"
+            ) }
+            if (distinctive.size >= 3) {
                 val base = minOf(entry.concepts.toSet().size, old.concepts.toSet().size).coerceAtLeast(1)
                 additions.add(NexusMemoryRelation(
                     UUID.randomUUID().toString(), entry.id, old.id, "SHARES_CONCEPTS",
-                    shared.toList().take(12), (shared.size.toDouble() / base).coerceIn(0.0, 1.0),
+                    distinctive.toList().take(12), (distinctive.size.toDouble() / base).coerceIn(0.0, 1.0),
                     System.currentTimeMillis()
                 ))
             }
@@ -302,7 +307,7 @@ private data class NexusCoreReport(
 private class NexusIntegratedCore(
     private val maxCandidates: Int = 24,
     private val maxDepth: Int = 3,
-    private val minimumScore: Double = 60.0
+    private val minimumScore: Double = 72.0
 ) {
     fun run(input: String, memories: List<NexusMemoryEntry>, requestedDepth: Int): NexusCoreReport {
         val text = input.trim()
@@ -323,7 +328,8 @@ private class NexusIntegratedCore(
         val bridges = listOf("Rückkopplung", "Kontext", "Struktur", "Dynamik", "Anpassung", "Potential")
 
         fun addCandidate(left: String, relation: String, right: String, generation: Int, parent: NexusCoreCandidate?): NexusCoreCandidate? {
-            if (candidates.size >= maxCandidates || left.equals(right, true)) return null
+            if (candidates.size >= maxCandidates || left.equals(right, true) ||
+                left.length < 5 || right.length < 5) return null
             val statement = "$left $relation $right"
             val key = statement.lowercase(Locale.ROOT)
             if (!seen.add(key)) return null
@@ -360,7 +366,7 @@ private class NexusIntegratedCore(
                 explicitNegation -> "Möglicher Widerspruch im gespeicherten Text – Prüfung erforderlich"
                 exactEvidence -> "Ähnliche Aussage in der Erinnerung gefunden"
                 relatedMemories.isNotEmpty() -> "Mit ${relatedMemories.size} Erinnerung(en) thematisch verknüpft"
-                else -> "Kein direkter Textwiderspruch in den geprüften Erinnerungen gefunden"
+                else -> "Keine direkte Textstütze gefunden; Aussage bleibt eine unbestätigte Hypothese"
             }
             val created = NexusCoreCandidate(
                 id = "core_candidate_$sequence", statement = statement, parentId = parent?.id,
@@ -406,7 +412,13 @@ private class NexusIntegratedCore(
             generation++
         }
 
-        val accepted = candidates.filter { !it.conflict && it.score >= minimumScore }
+        val accepted = mutableListOf<NexusCoreCandidate>()
+        candidates.filter { !it.conflict && it.score >= minimumScore }
+            .sortedByDescending { it.score }
+            .forEach { candidate ->
+                val sameSourceCount = accepted.count { it.left.equals(candidate.left, true) }
+                if (accepted.size < 10 && sameSourceCount < 2) accepted.add(candidate)
+            }
         val conflicts = candidates.count { it.conflict }
         val reached = candidates.maxOfOrNull { it.generation } ?: 0
         val hasLineage = accepted.any { it.parentId != null }
@@ -418,9 +430,9 @@ private class NexusIntegratedCore(
             else -> "ACCEPT"
         }
         val explanation = when (decision) {
-            "REJECT" -> "Kein widerspruchsfreier Kandidat erreicht den heuristischen Mindestwert von $minimumScore."
+            "REJECT" -> "Kein Kandidat erreicht den heuristischen Mindestwert von $minimumScore."
             "REVIEW_REQUIRED" -> "$conflicts Kandidat(en) zeigen mögliche Widersprüche im gespeicherten Text. Bitte manuell prüfen."
-            "RECURSION_COMPLETE" -> "Die begrenzte Rekursion hat Generation $reached erreicht. Folge-Kandidaten stammen aus geprüften Eltern."
+            "RECURSION_COMPLETE" -> "Die begrenzte Rekursion hat Generation $reached erreicht. Aus bis zu 24 erzeugten Kandidaten wurden höchstens 10 diverse Kandidaten ausgewählt; dies ist keine Wahrheitsbestätigung."
             "EXPLORE_FURTHER" -> "Es wurden geprüfte Folge-Kandidaten erzeugt. Eine weitere Generation wäre innerhalb des Limits möglich."
             else -> "Die Ausgangsgeneration enthält geeignete Kandidaten; es entstand noch keine akzeptierte Folgegeneration."
         }
@@ -434,8 +446,13 @@ private class NexusIntegratedCore(
                 val first = memories[i].concepts.map { it.lowercase(Locale.ROOT) }.toSet()
                 val second = memories[j].concepts.map { it.lowercase(Locale.ROOT) }.toSet()
                 val shared = first.intersect(second)
-                if (shared.size >= 2) {
-                    links.add("${memories[i].title} ↔ ${memories[j].title} (${shared.take(4).joinToString(", ")})")
+                val distinctive = shared.filterNot { it in setOf(
+                    "core", "zyklus", "entscheidung", "kandidaten", "score", "bericht",
+                    "auswertung", "widersprüche", "generation", "erinnerungen", "verwendete",
+                    "mögliche", "hypothesen", "neue", "untersuche", "untersuchung"
+                ) }
+                if (distinctive.size >= 3) {
+                    links.add("${memories[i].title} ↔ ${memories[j].title} (${distinctive.take(4).joinToString(", ")})")
                 }
                 if (links.size >= 8) return links
             }
@@ -509,7 +526,14 @@ private fun nexusExtractConcepts(text: String): List<String> {
         "einer", "eines", "mit", "von", "für", "auf", "ist", "sind", "wird",
         "werden", "kann", "können", "soll", "sollen", "nicht", "dass", "den",
         "dem", "des", "im", "in", "am", "an", "zu", "als", "wie", "sich",
-        "über", "unter", "dann", "damit", "the", "and", "for", "with", "that"
+        "über", "unter", "dann", "damit", "the", "and", "for", "with", "that",
+        "untersuche", "untersuchen", "prüfe", "prüfen", "entwickle", "entwickeln",
+        "berücksichtige", "berücksichtigen", "dabei", "wann", "solche", "ihre",
+        "seine", "seiner", "seinen", "bisherigen", "eigenen", "eigene", "eigener",
+        "mehrere", "unterschiedliche", "gemeinsam", "mögliche", "möglichen",
+        "intelligentes", "intelligenten", "gespeicherten", "bisherige", "bisheriges",
+        "neue", "neuen", "neuer", "neues", "durch", "daraus", "diese", "dieser",
+        "dieses", "diesem", "dies", "wodurch", "warum", "welche", "welcher"
     )
     return Regex("[\\p{L}\\p{N}]{4,}")
         .findAll(text.lowercase(Locale.ROOT))
