@@ -478,7 +478,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(candidate.statement, color = Color.White, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "Gen. ${candidate.generation} • Neuheit ${candidate.novelty.toInt()} • Kohärenz ${candidate.coherence.toInt()} • Nutzen ${candidate.utility.toInt()} • Score ${"%.1f".format(Locale.ROOT, candidate.score)}",
+                                        "Gen. ${candidate.generation} • Eltern-ID ${candidate.parentId ?: "START"} • Neuheit ${candidate.novelty.toInt()} • Kohärenz ${candidate.coherence.toInt()} • Nutzen ${candidate.utility.toInt()} • Score ${"%.1f".format(Locale.ROOT, candidate.score)}",
                                         color = Color.LightGray,
                                         style = MaterialTheme.typography.bodySmall
                                     )
