@@ -316,6 +316,11 @@ private data class NexusEvidenceReviewEvent(
 )
 
 
+private fun nexusHasExplicitFailureMarker(entry: NexusMemoryEntry): Boolean {
+    val text = entry.title + "\n" + entry.content
+    return Regex(String.raw`(?i)(\[FEHLER\]|FEHLTRITT\s*:|FEHLERERFAHRUNG\s*:)`).containsMatchIn(text)
+}
+
 private data class NexusArchivedExperience(
     val archiveId: Long,
     val entryId: String,
@@ -473,6 +478,13 @@ private class NexusExperienceArchive(context: Context) :
         }
     }
 
+    @Synchronized fun explicitFailureCount(): Long {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM experience_versions WHERE reason = ?",
+            arrayOf("MARKIERTE_FEHLERERFAHRUNG")
+        ).use { return if (it.moveToFirst()) it.getLong(0) else 0L }
+    }
+
     @Synchronized fun versionsFor(entryId: String, limit: Int = 50): List<NexusArchivedExperience> {
         val result = mutableListOf<NexusArchivedExperience>()
         readableDatabase.rawQuery(
@@ -513,6 +525,8 @@ private class NexusLivingMemory(context: Context) {
 
     fun archivedExperienceCount(): Long = experienceArchive.count()
 
+    fun markedFailureExperienceCount(): Long = experienceArchive.explicitFailureCount()
+
     fun archivedEntries(limit: Int = 10000): List<NexusMemoryEntry> =
         experienceArchive.loadLatest(limit).map { it.entry }
 
@@ -520,13 +534,28 @@ private class NexusLivingMemory(context: Context) {
         experienceArchive.versionsFor(entryId)
 
     fun recentExperienceComparisons(limit: Int = 5): List<Pair<NexusMemoryEntry, NexusMemoryEntry>> {
-        return experienceArchive.loadLatest(10000)
-            .groupBy { it.entryId }
-            .values.mapNotNull { versions ->
-                val ordered = versions.sortedBy { it.archiveVersion }
-                if (ordered.size < 2) null else ordered[ordered.lastIndex - 1].entry to ordered.last().entry
+        val snapshots = experienceArchive.loadLatest(10000)
+        val sameRecordChanges = snapshots.groupBy { it.entryId }.values.mapNotNull { versions ->
+            val ordered = versions.sortedBy { it.archiveVersion }
+            if (ordered.size < 2) null else ordered[ordered.lastIndex - 1].entry to ordered.last().entry
+        }
+        val distinctExperiences = snapshots.map { it.entry }
+            .distinctBy { it.id + "|" + it.version + "|" + it.content }
+            .sortedByDescending { it.timestamp }
+        val relatedNewExperiences = mutableListOf<Pair<NexusMemoryEntry, NexusMemoryEntry>>()
+        for (newer in distinctExperiences) {
+            val newerConcepts = newer.concepts.map { it.lowercase(Locale.ROOT) }.toSet()
+            val older = distinctExperiences.firstOrNull { candidate ->
+                candidate.id != newer.id && candidate.timestamp < newer.timestamp &&
+                    (candidate.title.equals(newer.title, true) ||
+                        candidate.concepts.map { it.lowercase(Locale.ROOT) }.toSet().intersect(newerConcepts).size >= 3)
             }
-            .sortedByDescending { it.second.updatedAt }
+            if (older != null) relatedNewExperiences.add(older to newer)
+            if (relatedNewExperiences.size >= limit * 2) break
+        }
+        return (sameRecordChanges + relatedNewExperiences)
+            .distinctBy { it.first.id + "|" + it.second.id + "|" + it.second.version }
+            .sortedByDescending { it.second.timestamp }
             .take(limit)
     }
 
@@ -715,7 +744,7 @@ private class NexusLivingMemory(context: Context) {
 
     @Synchronized fun save(entry: NexusMemoryEntry) {
         val oldEntries = load()
-        experienceArchive.append(entry, "NEUE_ERFAHRUNG")
+        experienceArchive.append(entry, if (nexusHasExplicitFailureMarker(entry)) "MARKIERTE_FEHLERERFAHRUNG" else "NEUE_ERFAHRUNG")
         val existingRelations = loadRelations()
         val additions = mutableListOf<NexusMemoryRelation>()
         if (isIndependentMemorySource(entry.source)) {
@@ -2750,18 +2779,18 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Spacer(Modifier.height(4.dp))
                     }
                     Text(
-                        "UNVERLUSTBARES ERFAHRUNGSARCHIV: ${memory.archivedExperienceCount()} gespeicherte Versionen. Neue Erfahrungen und Korrekturen werden angehängt; frühere Versionen werden nicht überschrieben. Das Archiv ist vom 300-Einträge-Aktivindex getrennt.",
+                        "DAUERHAFTES LOKALES ERFAHRUNGSARCHIV: ${memory.archivedExperienceCount()} gespeicherte Versionen • ausdrücklich markierte Fehler: ${memory.markedFailureExperienceCount()}. Neue Erfahrungen und Korrekturen werden angehängt; frühere Versionen werden nicht überschrieben. Das Archiv ist vom 300-Einträge-Aktivindex getrennt.",
                         color = Color(0xFF76E6A5),
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "Beim Abruf berücksichtigt NEXUS auch ältere archivierte Versionen. Die automatische Erkennung von Fehlern ist noch nicht zuverlässig; Fehler müssen inhaltlich beschrieben oder manuell markiert werden.",
+                        "Beim Abruf berücksichtigt NEXUS auch ältere archivierte Versionen. Einen Fehler ausdrücklich markieren: Titel oder Inhalt mit [FEHLER], FEHLTRITT: oder FEHLERERFAHRUNG: beginnen. Die Markierung ist ein Hinweis, kein automatisches Wahrheitsurteil. Das Archiv liegt nur lokal auf diesem Gerät und ist noch nicht extern gesichert.",
                         color = Color.LightGray,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
 
-                Text("NEXUS ∞ • CORE 3.2 • UNVERLUSTBARES ERFAHRUNGSARCHIV • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 3.2 • LOKALES ERFAHRUNGSARCHIV • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
