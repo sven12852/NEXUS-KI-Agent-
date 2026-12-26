@@ -174,6 +174,7 @@ private class NexusLivingMemory(context: Context) {
 
     @Synchronized fun save(entry: NexusMemoryEntry) {
         val oldEntries = load()
+        val existingRelations = loadRelations()
         val additions = mutableListOf<NexusMemoryRelation>()
         oldEntries.take(80).forEach { old ->
             if (old.id == entry.id) return@forEach
@@ -185,7 +186,7 @@ private class NexusLivingMemory(context: Context) {
                 "mögliche", "hypothesen", "neue", "untersuche", "untersuchung"
             ) }
             val sameReportFamily = old.type == entry.type && old.title.equals(entry.title, true)
-            val alreadyLinked = loadRelations().any { relation ->
+            val alreadyLinked = existingRelations.any { relation ->
                 relation.type == "THEMATIC_SIMILARITY" && setOf(relation.fromId, relation.toId) == setOf(entry.id, old.id)
             }
             if (distinctive.size >= 4 && !entry.title.equals(old.title, true) && !sameReportFamily && !alreadyLinked) {
@@ -199,12 +200,12 @@ private class NexusLivingMemory(context: Context) {
         }
         val selectedAdditions = additions.sortedByDescending { it.strength }.take(3)
         writeEntries(listOf(entry) + oldEntries)
-        if (selectedAdditions.isNotEmpty()) {
-            val all = (loadRelations() + selectedAdditions).distinctBy {
-                listOf(it.fromId, it.toId, it.type).sorted().joinToString("|")
-            }.takeLast(relationLimit)
-            writeRelations(all)
-        }
+        val allRelations = (existingRelations + selectedAdditions)
+            .groupBy { listOf(it.fromId, it.toId, it.type).sorted().joinToString("|") }
+            .values.mapNotNull { group -> group.maxByOrNull { it.strength } }
+            .sortedBy { it.createdAt }
+            .takeLast(relationLimit)
+        writeRelations(allRelations)
     }
 
     fun loadRelations(): List<NexusMemoryRelation> {
@@ -287,7 +288,11 @@ private class NexusLivingMemory(context: Context) {
         }.filter { it.second > 1.0 }.sortedByDescending { it.second }
         val selected = direct.take(limit).map { it.first }.toMutableList()
         val ids = selected.map { it.id }.toMutableSet()
-        val linkedIds = loadRelations().filter { it.fromId in ids || it.toId in ids }
+        val linkedIds = loadRelations()
+            .filter { it.type == "THEMATIC_SIMILARITY" && it.strength >= 0.35 &&
+                (it.fromId in ids || it.toId in ids) }
+            .sortedByDescending { it.strength }
+            .take(limit * 2)
             .flatMap { listOf(it.fromId, it.toId) }.toSet()
         all.filter { it.id in linkedIds && ids.add(it.id) }
             .take((limit / 2).coerceAtLeast(1)).forEach { selected.add(it) }
@@ -407,8 +412,14 @@ private class NexusIntegratedCore(
                 else -> 55.0
             }
             val robustness = (92.0 - generation * 6.0).coerceAtLeast(62.0)
+            val genericConcepts = setOf("system", "wirkung", "folge", "struktur", "potential", "information", "kontext")
+            val genericEndpointCount = listOf(left, right).count {
+                it.lowercase(Locale.ROOT) in genericConcepts
+            }
+            val specificityPenalty = if (scenarioPolarity != "NONE") 0.0 else genericEndpointCount * 12.0
             val rawScore = novelty * 0.30 + coherence * 0.30 + utility * 0.25 + robustness * 0.15
-            val score = if (explicitNegation) (rawScore - 30.0).coerceAtLeast(0.0) else rawScore
+            val scoreBeforeConflict = (rawScore - specificityPenalty).coerceAtLeast(0.0)
+            val score = if (explicitNegation) (scoreBeforeConflict - 30.0).coerceAtLeast(0.0) else scoreBeforeConflict
             val causalPrerequisite = when (relation) {
                 "stabilisiert" -> "Eine Rückkopplung zu ${right} muss Abweichungen erfassen können"
                 "destabilisiert" -> "${left} muss auf ${right} zurückwirken können und Fehler dürfen ungeprüft weitergegeben werden"
@@ -447,7 +458,12 @@ private class NexusIntegratedCore(
                 relatedMemories.isNotEmpty() -> "Thematischer Erinnerungskontext (${relatedMemories.size}) – kein direkter Beleg"
                 else -> "Keine direkte Textstütze gefunden; Aussage bleibt eine unbestätigte Hypothese"
             }
-            val note = "Regelbasierte Interpretationshypothese – ungeprüft. Voraussetzung: $causalPrerequisite. Mechanismus: $causalMechanism. Erwartete Folge: $causalEffect. Gegenbedingung: $counterCondition. Evidenz: $evidenceNote"
+            val qualityNote = if (genericEndpointCount > 0 && scenarioPolarity != "NONE")
+                "Begriffsschärfe: allgemeine Begriffe; Szenariopaar bleibt für den Kontrast erhalten."
+            else if (genericEndpointCount > 0)
+                "Begriffsschärfe: ${genericEndpointCount} allgemeine(r) Begriff(e); Aussage wird im Score abgewertet."
+            else "Begriffsschärfe: keine zusätzliche Abwertung."
+            val note = "Regelbasierte Interpretationshypothese – ungeprüft. $qualityNote Voraussetzung: $causalPrerequisite. Mechanismus: $causalMechanism. Erwartete Folge: $causalEffect. Gegenbedingung: $counterCondition. Evidenz: $evidenceNote"
             val created = NexusCoreCandidate(
                 id = "core_candidate_$sequence", statement = statement, parentId = parent?.id,
                 generation = generation, novelty = novelty, coherence = coherence, utility = utility,
@@ -1013,7 +1029,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     }
                 }
 
-                NexusPanel("EVOLUTION ENGINE 1.0") {
+                NexusPanel("EVOLUTION ENGINE 1.1") {
                     val evolution = evolutionReport
                     if (evolution == null) {
                         Text("Noch keine Entwicklungszyklen verglichen. Starte zuerst einen lokalen CORE-Zyklus.", color = Color.LightGray)
@@ -1105,7 +1121,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("BERICHT IM GEDÄCHTNIS SPEICHERN") }
                 }
 
-                NexusPanel("LIVING MEMORY 1.0") {
+                NexusPanel("LIVING MEMORY 1.1") {
                     Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
                     Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Beziehungen: ${relations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
                     listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
@@ -1145,7 +1161,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • TECHNISCHE BASIS • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 1.7 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
