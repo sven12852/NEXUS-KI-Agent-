@@ -588,13 +588,17 @@ private class NexusIntegratedCore(
             hasLineage -> "EXPLORE_FURTHER"
             else -> "ACCEPT"
         }
-        val explanation = when (decision) {
+        val explanationBase = when (decision) {
             "REJECT" -> "Kein Kandidat erreicht den heuristischen Mindestwert von $minimumScore."
             "REVIEW_REQUIRED" -> "$conflicts Kandidat(en) zeigen mögliche Widersprüche im gespeicherten Text. Bitte manuell prüfen."
             "RECURSION_COMPLETE" -> "Die begrenzte Rekursion hat Generation $reached erreicht. Das Kandidatenbudget wurde über $depthLimit Generation(en) verteilt (bis zu $perGenerationLimit je Generation); höchstens 10 diverse Kandidaten werden ausgewählt. Dies ist keine Wahrheitsbestätigung."
-            "EXPLORE_FURTHER" -> "Es wurden geprüfte Folge-Kandidaten erzeugt. Eine weitere Generation wäre innerhalb des Limits möglich."
+            "EXPLORE_FURTHER" -> "Es wurden Folge-Kandidaten erzeugt. Eine weitere Generation wäre innerhalb des Limits möglich."
             else -> "Die Ausgangsgeneration enthält geeignete Kandidaten; es entstand noch keine akzeptierte Folgegeneration."
         }
+        val scenarioCandidates = candidates.filter { it.scenarioGroup == "FEEDBACK_RULES" }
+        val scenarioAccepted = accepted.filter { it.scenarioGroup == "FEEDBACK_RULES" }
+        val scenarioDiagnostic = "SCENARIO-DIAG CORE 1.9.3: feedback=$hasFeedback; experience=$hasExperience; rules=$hasRules; depthLimit=$depthLimit; perGenerationLimit=$perGenerationLimit; applicable=$scenariosApplicable; created=${scenarioCandidates.size}; accepted=${scenarioAccepted.size}; polarities=${scenarioCandidates.joinToString(",") { it.scenarioPolarity }}."
+        val explanation = "$explanationBase $scenarioDiagnostic"
         return NexusCoreReport(candidates, accepted, decision, explanation, memories.size, reached, conflicts, buildMemoryLinks(memories), contrastCount)
     }
 
