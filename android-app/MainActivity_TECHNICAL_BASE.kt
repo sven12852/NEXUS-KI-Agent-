@@ -77,6 +77,24 @@ private data class NexusExperimentRecord(
     val method: String, val dataSource: String, val outcome: String, val limitations: String
 )
 
+private data class NexusHypothesisRecord(
+    val id: String, val statement: String, val version: Int, val parentId: String?,
+    val generation: Int, val score: Double, val status: String,
+    val recurrenceCount: Int, val firstSeenAt: Long, val lastSeenAt: Long
+)
+
+private data class NexusRuleProposal(
+    val id: String, val hypothesisId: String, val proposedChange: String,
+    val rationale: String, val testPlan: String, val rollbackCondition: String,
+    val status: String, val createdAt: Long
+)
+
+private fun nexusStableHypothesisId(statement: String): String {
+    val normalized = statement.lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    return "H-" + Integer.toHexString(normalized.hashCode()).uppercase(Locale.ROOT)
+}
+
 private data class NexusMemoryRelation(
     val id: String, val fromId: String, val toId: String, val type: String,
     val sharedConcepts: List<String>, val strength: Double, val createdAt: Long
@@ -92,6 +110,8 @@ private class NexusLivingMemory(context: Context) {
     private val relationKey = "relations_v1"
     private val eventKey = "evolution_events_v1"
     private val experimentKey = "experiments_v1"
+    private val hypothesisKey = "hypotheses_v1"
+    private val proposalKey = "rule_proposals_v1"
     private val relationLimit = 2000
     private val eventLimit = 500
 
@@ -329,8 +349,85 @@ private class NexusLivingMemory(context: Context) {
         prefs.edit().putString(experimentKey, array.toString()).apply()
     }
 
+    fun loadHypotheses(): List<NexusHypothesisRecord> {
+        val raw = prefs.getString(hypothesisKey, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    add(NexusHypothesisRecord(
+                        id = obj.optString("id"), statement = obj.optString("statement"),
+                        version = obj.optInt("version", 1),
+                        parentId = obj.optString("parentId").ifBlank { null },
+                        generation = obj.optInt("generation", 1),
+                        score = obj.optDouble("score", 0.0),
+                        status = obj.optString("status", "PROPOSED"),
+                        recurrenceCount = obj.optInt("recurrenceCount", 1),
+                        firstSeenAt = obj.optLong("firstSeenAt"),
+                        lastSeenAt = obj.optLong("lastSeenAt")
+                    ))
+                }
+            }.sortedByDescending { it.lastSeenAt }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    @Synchronized fun saveHypothesis(record: NexusHypothesisRecord) {
+        val old = loadHypotheses()
+        val previous = old.firstOrNull { it.id == record.id }
+        val merged = record.copy(
+            version = previous?.version ?: record.version,
+            firstSeenAt = previous?.firstSeenAt ?: record.firstSeenAt,
+            recurrenceCount = (previous?.recurrenceCount ?: 0) + 1,
+            status = previous?.status ?: record.status
+        )
+        val all = (listOf(merged) + old.filterNot { it.id == merged.id }).take(500)
+        val array = JSONArray()
+        all.reversed().forEach { item ->
+            array.put(JSONObject()
+                .put("id", item.id).put("statement", item.statement)
+                .put("version", item.version).put("parentId", item.parentId ?: "")
+                .put("generation", item.generation).put("score", item.score)
+                .put("status", item.status).put("recurrenceCount", item.recurrenceCount)
+                .put("firstSeenAt", item.firstSeenAt).put("lastSeenAt", item.lastSeenAt))
+        }
+        prefs.edit().putString(hypothesisKey, array.toString()).apply()
+    }
+
+    fun loadRuleProposals(): List<NexusRuleProposal> {
+        val raw = prefs.getString(proposalKey, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    add(NexusRuleProposal(
+                        id = obj.optString("id"), hypothesisId = obj.optString("hypothesisId"),
+                        proposedChange = obj.optString("proposedChange"), rationale = obj.optString("rationale"),
+                        testPlan = obj.optString("testPlan"), rollbackCondition = obj.optString("rollbackCondition"),
+                        status = obj.optString("status", "PROPOSED_ONLY"), createdAt = obj.optLong("createdAt")
+                    ))
+                }
+            }.sortedByDescending { it.createdAt }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    @Synchronized fun saveRuleProposal(record: NexusRuleProposal) {
+        val all = (listOf(record) + loadRuleProposals()).take(200)
+        val array = JSONArray()
+        all.reversed().forEach { item ->
+            array.put(JSONObject()
+                .put("id", item.id).put("hypothesisId", item.hypothesisId)
+                .put("proposedChange", item.proposedChange).put("rationale", item.rationale)
+                .put("testPlan", item.testPlan).put("rollbackCondition", item.rollbackCondition)
+                .put("status", item.status).put("createdAt", item.createdAt))
+        }
+        prefs.edit().putString(proposalKey, array.toString()).apply()
+    }
+
     fun clear() {
-        prefs.edit().remove(NEXUS_ENTRIES).remove(relationKey).remove(eventKey).remove(experimentKey).apply()
+        prefs.edit().remove(NEXUS_ENTRIES).remove(relationKey).remove(eventKey)
+            .remove(experimentKey).remove(hypothesisKey).remove(proposalKey).apply()
     }
 
     fun nextVersion(title: String): Int =
@@ -840,6 +937,13 @@ private fun NexusIntegratedApp(appContext: Context) {
     var evolutionReport by remember { mutableStateOf<NexusEvolutionReport?>(null) }
     var depth by remember { mutableStateOf(2f) }
     var experiments by remember { mutableStateOf(memory.loadExperiments()) }
+    var hypotheses by remember { mutableStateOf(memory.loadHypotheses()) }
+    var ruleProposals by remember { mutableStateOf(memory.loadRuleProposals()) }
+    var proposalHypothesisId by remember { mutableStateOf("") }
+    var proposalChange by remember { mutableStateOf("") }
+    var proposalRationale by remember { mutableStateOf("") }
+    var proposalTestPlan by remember { mutableStateOf("") }
+    var proposalRollback by remember { mutableStateOf("") }
     var experimentHypothesis by remember { mutableStateOf("") }
     var experimentMetric by remember { mutableStateOf("") }
     var experimentBaseline by remember { mutableStateOf("") }
@@ -862,6 +966,8 @@ private fun NexusIntegratedApp(appContext: Context) {
         evolutionEvents.clear()
         evolutionEvents.addAll(memory.loadEvents())
         experiments = memory.loadExperiments()
+        hypotheses = memory.loadHypotheses()
+        ruleProposals = memory.loadRuleProposals()
     }
 
     fun saveMemory(
@@ -912,12 +1018,12 @@ private fun NexusIntegratedApp(appContext: Context) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("NEXUS ∞", color = cyan, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("CORE 2.2 + LIVING MEMORY 2.1 • EXPERIMENT ENGINE 1.0", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
+                Text("CORE 2.3 + LIVING MEMORY 2.2 • EXPERIMENT ENGINE 1.1 • RULE SANDBOX 1.0", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
 
                 NexusPanel("SYSTEMSTATUS") {
                     Text(status, color = cyan, fontWeight = FontWeight.SemiBold)
                     Text("Gespeicherte Erinnerungen: ${entries.size} / $NEXUS_MEMORY_LIMIT", color = Color.LightGray)
-                    Text("CORE: lokal • Living Memory: 2.1 • Experiment Engine: 1.0 • KI: Cloudflare-Bridge", color = Color.LightGray)
+                    Text("CORE: lokal • Living Memory: 2.2 • Hypothesenregister: aktiv • Experiment Engine: 1.1 • Regel-Sandbox: Vorschlagsmodus • KI: Cloudflare-Bridge", color = Color.LightGray)
                 }
 
                 NexusPanel("SYSTEM-DIAGNOSE") {
@@ -940,6 +1046,22 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 appendLine("Historische Beziehungen: " + relations.size)
                                 appendLine("Qualitätsbeziehungen (unabhängige Quellen): " + memory.qualityRelations().size)
                                 appendLine("Gespeicherte Experimentprotokolle: " + experiments.size)
+                                appendLine("Registrierte Hypothesen: " + hypotheses.size)
+                                appendLine("Regeländerungsvorschläge (Sandbox): " + ruleProposals.size)
+                                hypotheses.take(20).forEach { hypothesis ->
+                                    appendLine("HYPOTHESE " + hypothesis.id + " v" + hypothesis.version +
+                                        " [" + hypothesis.status + "] G" + hypothesis.generation +
+                                        " Score=" + "%.1f".format(Locale.ROOT, hypothesis.score) +
+                                        " Wiederholungen=" + hypothesis.recurrenceCount)
+                                    appendLine("Eltern-ID: " + (hypothesis.parentId ?: "START") + " | " + hypothesis.statement.take(300))
+                                }
+                                ruleProposals.take(10).forEach { proposal ->
+                                    appendLine("REGELVORSCHLAG [" + proposal.status + "] " + proposal.id +
+                                        " | Hypothese=" + proposal.hypothesisId)
+                                    appendLine("Änderung: " + proposal.proposedChange.take(250) +
+                                        " | Test: " + proposal.testPlan.take(250) +
+                                        " | Rollback: " + proposal.rollbackCondition.take(250))
+                                }
                                 experiments.take(10).forEach { experiment ->
                                     appendLine("EXPERIMENT [${experiment.outcome}] " + experiment.hypothesis.take(220))
                                     appendLine("Messgröße: " + experiment.metric + " | Baseline: " + experiment.baseline +
@@ -1081,6 +1203,25 @@ private fun NexusIntegratedApp(appContext: Context) {
                                         layer = "EVOLUTION", confidence = if (report.accepted.isEmpty()) 0.35 else 0.7,
                                         source = "NEXUS_CORE"
                                     )
+                                    val stableIds = report.candidates.associate { it.id to nexusStableHypothesisId(it.statement) }
+                                    report.accepted.forEach { candidate ->
+                                        val now = System.currentTimeMillis()
+                                        memory.saveHypothesis(
+                                            NexusHypothesisRecord(
+                                                id = stableIds[candidate.id] ?: nexusStableHypothesisId(candidate.statement),
+                                                statement = candidate.statement,
+                                                version = 1,
+                                                parentId = candidate.parentId?.let { stableIds[it] },
+                                                generation = candidate.generation,
+                                                score = candidate.score,
+                                                status = "PROPOSED",
+                                                recurrenceCount = 1,
+                                                firstSeenAt = now,
+                                                lastSeenAt = now
+                                            )
+                                        )
+                                    }
+                                    refreshEntries()
                                     if (report.accepted.isNotEmpty()) {
                                         val potentialText = report.accepted.take(6).joinToString("\n") {
                                             it.statement + " (Score " + "%.1f".format(Locale.ROOT, it.score) + ")"
@@ -1193,7 +1334,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Text("Die Auswertung wird bei aktiviertem Auto-Speichern dauerhaft in Living Memory abgelegt. Wiederholung bedeutet noch keinen Wahrheitsnachweis.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                NexusPanel("EXPERIMENT ENGINE 1.0 — PRÜFPROTOKOLL") {
+                NexusPanel("EXPERIMENT ENGINE 1.1 — PRÜFPROTOKOLL") {
                     Text(
                         "Hier werden Hypothesen in überprüfbare Versuche überführt. Nur tatsächlich erhobene Werte eintragen. Ein gespeicherter Datensatz ist noch keine unabhängige Bestätigung.",
                         color = Color.LightGray
@@ -1259,6 +1400,70 @@ private fun NexusIntegratedApp(appContext: Context) {
                         }
                     }
                     Text("Wichtig: GESTÜTZT/WIDERLEGT sind hier manuell dokumentierte Einschätzungen. NEXUS prüft weder die Echtheit der Quelle noch die statistische Gültigkeit automatisch.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
+                }
+
+                NexusPanel("REGEL-SANDBOX 1.0 — NUR VORSCHLÄGE") {
+                    Text(
+                        "Regeländerungen werden hier ausschließlich als versionierte Vorschläge gespeichert. NEXUS führt sie nicht aus und verändert weder Programmcode noch Sicherheitsgrenzen. Freigabe erfordert einen externen Test und eine menschliche Entscheidung.",
+                        color = Color(0xFFFFC875)
+                    )
+                    OutlinedTextField(value = proposalHypothesisId, onValueChange = { proposalHypothesisId = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Hypothesen-ID (optional)") })
+                    OutlinedTextField(value = proposalChange, onValueChange = { proposalChange = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Vorgeschlagene Regeländerung") })
+                    OutlinedTextField(value = proposalRationale, onValueChange = { proposalRationale = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Begründung und erwarteter Nutzen") })
+                    OutlinedTextField(value = proposalTestPlan, onValueChange = { proposalTestPlan = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Testplan mit Baseline und Kontrollgruppe") })
+                    OutlinedTextField(value = proposalRollback, onValueChange = { proposalRollback = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Rollback-Bedingung") })
+                    Button(
+                        onClick = {
+                            if (proposalChange.isBlank() || proposalTestPlan.isBlank() || proposalRollback.isBlank()) {
+                                status = "VORSCHLAG NICHT GESPEICHERT: ÄNDERUNG, TESTPLAN UND ROLLBACK SIND ERFORDERLICH"
+                            } else {
+                                memory.saveRuleProposal(
+                                    NexusRuleProposal(
+                                        id = UUID.randomUUID().toString(),
+                                        hypothesisId = proposalHypothesisId.trim(),
+                                        proposedChange = proposalChange.trim(),
+                                        rationale = proposalRationale.trim(),
+                                        testPlan = proposalTestPlan.trim(),
+                                        rollbackCondition = proposalRollback.trim(),
+                                        status = "PROPOSED_ONLY",
+                                        createdAt = System.currentTimeMillis()
+                                    )
+                                )
+                                refreshEntries()
+                                status = "REGELVORSCHLAG VERSIONIERT GESPEICHERT — NICHT AUSGEFÜHRT"
+                                proposalHypothesisId = ""
+                                proposalChange = ""
+                                proposalRationale = ""
+                                proposalTestPlan = ""
+                                proposalRollback = ""
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("REGELVORSCHLAG IN SANDBOX SPEICHERN") }
+                    Text("Registrierte Hypothesen: " + hypotheses.size + " • Regelvorschläge: " + ruleProposals.size, color = cyan, fontWeight = FontWeight.Bold)
+                    hypotheses.take(8).forEach { hypothesis ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(hypothesis.id + " • G" + hypothesis.generation + " • " + hypothesis.status, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text(hypothesis.statement + " • Wiederholungen: " + hypothesis.recurrenceCount +
+                                " • Score: " + "%.1f".format(Locale.ROOT, hypothesis.score), color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                            Text("Eltern-ID: " + (hypothesis.parentId ?: "START"), color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    ruleProposals.take(5).forEach { proposal ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2A40))) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("VORSCHLAG • " + proposal.status, color = Color(0xFFFFC875), fontWeight = FontWeight.Bold)
+                                Text(proposal.proposedChange, color = Color.White)
+                                Text("Test: " + proposal.testPlan, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                Text("Rollback: " + proposal.rollbackCondition, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                 }
 
                 NexusPanel("KI-KOLLABORATION") {
@@ -1373,7 +1578,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 2.2 • EXPERIMENT ENGINE 1.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 2.3 • HYPOTHESENREGISTER • RULE SANDBOX 1.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
