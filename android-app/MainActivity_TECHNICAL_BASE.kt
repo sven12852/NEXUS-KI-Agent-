@@ -1215,6 +1215,22 @@ private class NexusLivingMemory(context: Context) {
         active.filter { it.id in linkedIds && ids.add(it.id) }
             .take((limit / 2).coerceAtLeast(1)).forEach { selected.add(it) }
         return selected.take(limit)
+
+    /** Targeted retrieval of explicitly marked failures; similarity is not causal proof. */
+    fun relevantFailureExperiences(query: String, limit: Int = 5): List<NexusMemoryEntry> {
+        val queryConcepts = nexusExtractConcepts(query).map { it.lowercase(Locale.ROOT) }.toSet()
+        if (queryConcepts.isEmpty()) return emptyList()
+        return experienceArchive.loadLatest(10000).map { it.entry }
+            .filter { nexusHasExplicitFailureMarker(it) }
+            .distinctBy { it.id + "|" + it.version + "|" + it.content.hashCode() }
+            .map { entry ->
+                val overlap = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet().intersect(queryConcepts).size
+                entry to overlap
+            }
+            .filter { it.second > 0 }
+            .sortedWith(compareByDescending<Pair<NexusMemoryEntry, Int>> { it.second }.thenByDescending { it.first.timestamp })
+            .take(limit).map { it.first }
+    }
     }
 }
 
@@ -1827,6 +1843,9 @@ private fun NexusIntegratedApp(appContext: Context, onCreateZip: (ByteArray) -> 
 
     var prompt by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
+    var failureTitleInput by remember { mutableStateOf("") }
+    var failureDetailsInput by remember { mutableStateOf("") }
+    var correctionInput by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("LOKALER SPEICHER UND CORE BEREIT") }
     var busy by remember { mutableStateOf(false) }
     var autoSave by remember { mutableStateOf(true) }
@@ -2615,16 +2634,25 @@ private fun NexusIntegratedApp(appContext: Context, onCreateZip: (ByteArray) -> 
                                 status = "KI-ANFRAGE LÄUFT …"
                                 val task = prompt.trim()
                                 val relevant = memory.relevant(task, 8)
+                                 val failureMemories = memory.relevantFailureExperiences(task, 5)
+                                 val failureContextText = failureMemories.joinToString("\n") {
+                                     "- FEHLERERFAHRUNG [ID: ${it.id}]: ${it.title}: ${it.content.take(900)}"
+                                 }
                                 val contextText = relevant.joinToString("\n") { "- ${it.title}: ${it.content.take(700)}" }
                                 val request = buildString {
                                     appendLine("Du arbeitest als Analysepartner mit dem NEXUS-Prototyp.")
                                     appendLine("Trenne Beobachtungen, Hypothesen, Unsicherheiten und nächste Tests.")
                                     appendLine("Behaupte keine Bewusstheit und erfinde keine Messwerte.")
+                                     appendLine("Prüfe ausdrücklich, ob eine abgerufene frühere Fehlererfahrung auf die aktuelle Aufgabe passen könnte.")
+                                     appendLine("Textähnlichkeit beweist keine gleiche Ursache. Nenne verwendete Fehlererfahrungs-IDs und erkläre, ob sie berücksichtigt wurden.")
                                     appendLine()
                                     appendLine("AUFGABE:")
                                     appendLine(task)
                                     appendLine()
-                                    appendLine("RELEVANTE LOKALE ERINNERUNGEN:")
+                                     appendLine("ABGERUFENE FRÜHERE FEHLERERFAHRUNGEN:")
+                                     appendLine(failureContextText.ifBlank { "Keine passende ausdrücklich markierte Fehlererfahrung gefunden." })
+                                     appendLine()
+                                     appendLine("WEITERE RELEVANTE LOKALE ERINNERUNGEN:")
                                     appendLine(contextText.ifBlank { "Keine passenden Erinnerungen gefunden." })
                                 }
                                 val tokenCopy = token.trim()
@@ -2910,6 +2938,26 @@ private fun NexusIntegratedApp(appContext: Context, onCreateZip: (ByteArray) -> 
                     }
                 }
 
+                NexusPanel("CORE 3.4 — FEHLERGEDÄCHTNIS UND KORREKTURVERKNÜPFUNG") {
+                    Text("Speichert Fehler und Korrektur als zwei getrennte, dauerhaft angehängte Einträge. Die Korrektur verweist über ihre Parent-ID auf den ursprünglichen Fehler. Alte Einträge werden nicht überschrieben.", color = Color.LightGray)
+                    OutlinedTextField(value = failureTitleInput, onValueChange = { failureTitleInput = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Kurzer Name des Fehlers") }, placeholder = { Text("z. B. TEST 002 – falsche Schlussfolgerung") })
+                    OutlinedTextField(value = failureDetailsInput, onValueChange = { failureDetailsInput = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Was ist konkret schiefgelaufen?") }, placeholder = { Text("Aufgabe, falsche Antwort und erkennbare Ursache") }, minLines = 3)
+                    OutlinedTextField(value = correctionInput, onValueChange = { correctionInput = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Korrektur / neue Erfahrung") }, placeholder = { Text("Was ist richtig und woran lässt es sich prüfen?") }, minLines = 3)
+                    Button(onClick = {
+                        if (failureTitleInput.isBlank() || failureDetailsInput.isBlank() || correctionInput.isBlank()) {
+                            status = "FEHLERNAME, FEHLERBESCHREIBUNG UND KORREKTUR SIND ERFORDERLICH"
+                        } else {
+                            val failure = saveMemory(type = "MARKIERTE_FEHLERERFAHRUNG", title = "[FEHLER] " + failureTitleInput.trim(), content = failureDetailsInput.trim(), layer = "EXPERIENCE", confidence = 0.5, source = "USER_NOTE")
+                            val correction = saveMemory(type = "FEHLERKORREKTUR", title = "[KORREKTUR] " + failureTitleInput.trim(), content = "KORREKTUR ZU FEHLER-ID ${failure.id}\n\n${correctionInput.trim()}", layer = "EXPERIENCE", confidence = 0.5, source = "USER_NOTE", parentIds = listOf(failure.id))
+                            failureTitleInput = ""
+                            failureDetailsInput = ""
+                            correctionInput = ""
+                            status = "FEHLER UND VERKNÜPFTE KORREKTUR GESPEICHERT • FEHLER-ID ${failure.id.take(8)} • KORREKTUR-ID ${correction.id.take(8)}"
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("FEHLER + KORREKTUR GETRENNT SPEICHERN") }
+                    Text("Bei neuen KI-Aufträgen sucht NEXUS zusätzlich nach passenden markierten Fehlererfahrungen. Ähnlichkeit beweist keine gleiche Ursache und garantiert keine Fehlervermeidung.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
+                }
+
                 NexusPanel("LIVING MEMORY 3.2 — ERFAHRUNGSARCHIV") {
                     Text("Rückwärtskompatibel: bisherige Einträge wurden in ein append-only SQLite-Archiv übernommen. Korrekturen und neue Erfahrungen werden als weitere Version gespeichert. CORE-Rückblicke und Aufgabenabrufe können ältere Archivversionen mit berücksichtigen.", color = Color.LightGray)
                     OutlinedButton(
@@ -2976,7 +3024,7 @@ private fun NexusIntegratedApp(appContext: Context, onCreateZip: (ByteArray) -> 
                     )
                 }
 
-                Text("NEXUS ∞ • CORE 3.2 • LOKALES ERFAHRUNGSARCHIV • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 3.4 • FEHLERGEDÄCHTNIS • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
