@@ -511,8 +511,22 @@ private class NexusLivingMemory(context: Context) {
 
     fun archivedExperienceCount(): Long = experienceArchive.count()
 
+    fun archivedEntries(limit: Int = 10000): List<NexusMemoryEntry> =
+        experienceArchive.loadLatest(limit).map { it.entry }
+
     fun archivedVersions(entryId: String): List<NexusArchivedExperience> =
         experienceArchive.versionsFor(entryId)
+
+    fun recentExperienceComparisons(limit: Int = 5): List<Pair<NexusMemoryEntry, NexusMemoryEntry>> {
+        return experienceArchive.loadLatest(10000)
+            .groupBy { it.entryId }
+            .values.mapNotNull { versions ->
+                val ordered = versions.sortedBy { it.archiveVersion }
+                if (ordered.size < 2) null else ordered[ordered.lastIndex - 1].entry to ordered.last().entry
+            }
+            .sortedByDescending { it.second.updatedAt }
+            .take(limit)
+    }
 
     private fun isIndependentMemorySource(source: String): Boolean =
         source in setOf("OPENAI_API", "USER_NOTE", "EXTERNAL_OBSERVATION", "EXPERIMENT_RESULT")
@@ -1884,7 +1898,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                             } else {
                                 val query = prompt.trim()
                                 val relevant = memory.relevant(query, 10)
-                                val previousCoreReports = memory.load().filter { it.type == "CORE_REPORT" }
+                                val previousCoreReports = memory.archivedEntries(10000).filter { it.type == "CORE_REPORT" }
                                 val report = core.run(query, relevant, depth.toInt())
                                 coreReport = report
                                 val evolution = evolutionEngine.evaluate(report, previousCoreReports)
@@ -2690,10 +2704,22 @@ private fun NexusIntegratedApp(appContext: Context) {
                     }
                 }
 
-                NexusPanel("LIVING MEMORY 2.1") {
-                    Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
+                NexusPanel("LIVING MEMORY 3.2 — ERFAHRUNGSARCHIV") {
+                    Text("Rückwärtskompatibel: bisherige Einträge wurden in ein append-only SQLite-Archiv übernommen. Korrekturen und neue Erfahrungen werden als weitere Version gespeichert. CORE-Rückblicke und Aufgabenabrufe können ältere Archivversionen mit berücksichtigen.", color = Color.LightGray)
                     val qualityRelations = memory.qualityRelations()
-                    Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Historische Beziehungen: ${relations.size} • Qualitätsbeziehungen: ${qualityRelations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
+                    Text("Aktiver Index: ${entries.size} / $NEXUS_MEMORY_LIMIT • Archivversionen: ${memory.archivedExperienceCount()} • Historische Beziehungen: ${relations.size} • Qualitätsbeziehungen: ${qualityRelations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
+                    val comparisons = memory.recentExperienceComparisons(5)
+                    if (comparisons.isNotEmpty()) {
+                        Text("ALTE UND NEUE ERFAHRUNG IM VERGLEICH", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                        comparisons.forEach { (older, newer) ->
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(newer.title, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Text("FRÜHER • v${older.version}: ${older.content.take(180)}", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
+                                Text("NEUER • v${newer.version}: ${newer.content.take(180)}", color = Color(0xFF76E6A5), style = MaterialTheme.typography.bodySmall)
+                                Text("Beide Fassungen bleiben erhalten. Der Vergleich zeigt zeitliche Änderung, nicht automatisch, welche Fassung wahr ist.", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
                     listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
                         Text("$layerName: ${entries.count { it.layer == layerName }}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                     }
