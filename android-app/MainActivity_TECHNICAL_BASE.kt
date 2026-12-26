@@ -1273,7 +1273,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("NEXUS ∞", color = cyan, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("CORE 2.4 + LIVING MEMORY 2.2 • EXPERIMENT ENGINE 1.1 • RULE SANDBOX 1.0", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
+                Text("CORE 2.5 + LIVING MEMORY 2.2 • EXPERIMENT ENGINE 1.1 • RULE SANDBOX 1.0", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
 
                 NexusPanel("SYSTEMSTATUS") {
                     Text(status, color = cyan, fontWeight = FontWeight.SemiBold)
@@ -2021,7 +2021,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 2.4 • HYPOTHESENREGISTER • RULE SANDBOX 1.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 2.5 • HYPOTHESENREGISTER • RULE SANDBOX 1.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
