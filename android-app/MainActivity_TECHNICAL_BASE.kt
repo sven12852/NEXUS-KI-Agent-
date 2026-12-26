@@ -486,19 +486,24 @@ private class NexusIntegratedCore(
         }
 
         // Reserve two first-generation slots for paired stabilizing/destabilizing scenarios.
-        val hasFeedback = concepts.contains("Rückkopplung")
-        val hasExperience = concepts.contains("gespeicherte Erfahrung") || concepts.contains("Erinnerung")
-        val hasRules = concepts.contains("veränderbare Regel")
+        // Scenario detection uses both canonical concepts and the original task text.
+        // This prevents a lexicon variation from silently suppressing the contrast pair.
+        val hasFeedback = concepts.contains("Rückkopplung") ||
+            Regex("rückkopplung|rückmeldung", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasExperience = concepts.contains("gespeicherte Erfahrung") || concepts.contains("Erinnerung") ||
+            Regex("gespeicherte[nr]? erfahrung|erinnerung", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasRules = concepts.contains("veränderbare Regel") ||
+            Regex("veränderbare[nr]? regel|änderbare[nr]? regel", RegexOption.IGNORE_CASE).containsMatchIn(text)
         val scenariosApplicable = hasFeedback && hasExperience && hasRules && perGenerationLimit >= 2
         val reservedScenarioSlots = if (scenariosApplicable) 2 else 0
         val seedParents = mutableListOf<NexusCoreCandidate>()
 
         if (scenariosApplicable) {
-            val stableScenario = addCandidate("Rückkopplung", "stabilisiert", "System", 1, null,
-                "Hypothese (stabilisierendes Szenario): Rückkopplung kann Fehler verringern, wenn gespeicherte Erfahrungen zuverlässig geprüft und zur Korrektur genutzt werden.",
+            val stableScenario = addCandidate("Rückkopplung", "stabilisiert", "veränderbare Regel", 1, null,
+                "Szenario STABILISIEREND: Geprüfte gespeicherte Erfahrungen werden über Rückkopplung nur dann in veränderbare Regeln übernommen, wenn ein unabhängiger Test eine niedrigere Fehlerquote zeigt.",
                 "STABILIZING", "FEEDBACK_RULES")
-            val destabilizingScenario = addCandidate("Rückkopplung", "destabilisiert", "System", 1, null,
-                "Hypothese (destabilisierendes Gegen-Szenario): Rückkopplung kann Fehler verstärken, wenn fehlerhafte Erfahrungen ungeprüft in veränderbare Regeln einfließen.",
+            val destabilizingScenario = addCandidate("Rückkopplung", "destabilisiert", "veränderbare Regel", 1, null,
+                "Szenario DESTABILISIEREND: Ungeprüfte oder verzerrte gespeicherte Erfahrungen verändern Regeln und können Fehler über weitere Rückkopplungszyklen verstärken.",
                 "DESTABILIZING", "FEEDBACK_RULES")
             if (stableScenario != null && stableScenario.score >= minimumScore) seedParents.add(stableScenario)
             if (destabilizingScenario != null && destabilizingScenario.score >= minimumScore) seedParents.add(destabilizingScenario)
@@ -551,11 +556,22 @@ private class NexusIntegratedCore(
         }
 
         val accepted = mutableListOf<NexusCoreCandidate>()
-        candidates.filter { !it.conflict && it.score >= minimumScore }
+        val eligible = candidates.filter { !it.conflict && it.score >= minimumScore }
+        // Preserve the complete contrast chain before ordinary diversity filtering.
+        // Otherwise two candidates with the same source concept could crowd out one polarity.
+        eligible.filter { it.scenarioGroup == "FEEDBACK_RULES" }
+            .sortedWith(compareBy<NexusCoreCandidate> { it.generation }.thenByDescending { it.score })
+            .take(4)
+            .forEach { accepted.add(it) }
+        eligible.filter { it.id !in accepted.map { chosen -> chosen.id } }
             .sortedByDescending { it.score }
             .forEach { candidate ->
-                val sameSourceCount = accepted.count { it.left.equals(candidate.left, true) }
-                if (accepted.size < 10 && sameSourceCount < 2) accepted.add(candidate)
+                val sameSourceCount = accepted.count {
+                    it.scenarioGroup == null && it.left.equals(candidate.left, true)
+                }
+                if (accepted.size < 10 && (candidate.scenarioGroup != null || sameSourceCount < 2)) {
+                    accepted.add(candidate)
+                }
             }
         val conflicts = candidates.count { it.conflict }
         val contrastCount = candidates.filter { it.scenarioGroup != null }.groupBy { it.scenarioGroup }
@@ -1052,7 +1068,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     }
                 }
 
-                NexusPanel("EVOLUTION ENGINE 1.2") {
+                NexusPanel("EVOLUTION ENGINE 1.3") {
                     val evolution = evolutionReport
                     if (evolution == null) {
                         Text("Noch keine Entwicklungszyklen verglichen. Starte zuerst einen lokalen CORE-Zyklus.", color = Color.LightGray)
@@ -1144,7 +1160,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("BERICHT IM GEDÄCHTNIS SPEICHERN") }
                 }
 
-                NexusPanel("LIVING MEMORY 1.2") {
+                NexusPanel("LIVING MEMORY 1.3") {
                     Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
                     Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Beziehungen: ${relations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
                     listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
@@ -1184,7 +1200,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 1.8 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 1.9 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
