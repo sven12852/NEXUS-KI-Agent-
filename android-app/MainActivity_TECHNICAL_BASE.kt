@@ -1264,6 +1264,7 @@ private fun NexusIntegratedApp(appContext: Context) {
     var experimentSource by remember { mutableStateOf("") }
     var experimentOutcome by remember { mutableStateOf("UNGEKLÄRT") }
     var experimentLimitations by remember { mutableStateOf("") }
+    var experimentImportText by remember { mutableStateOf("") }
     var selectedEvidenceId by remember { mutableStateOf("") }
     var evidenceMethodInput by remember { mutableStateOf("") }
     var evidenceReferenceInput by remember { mutableStateOf("") }
@@ -1788,9 +1789,119 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     }
                                     Text("Reproduzierbarkeit: Der letzte Lauf kann mit identischem Seed erneut berechnet werden. Zufallsmodell und Effektannahme bleiben künstlich; kein Messwert und kein Wahrheitsnachweis. Der Hypothesenstatus wird nicht verändert.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
                                 }
+                                val allRecordRuns = experimentSimulations.filter { it.protocolId == record.id }
+                                OutlinedButton(onClick = {
+                                    val report = buildString {
+                                        val stamp = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY)
+                                        appendLine("NEXUS — VOLLSTÄNDIGER EXPERIMENTBERICHT")
+                                        appendLine("Erstellt: " + stamp.format(Date()))
+                                        appendLine("Protokoll-ID: \${record.id}")
+                                        appendLine("Hypothese: \${record.hypothesis}")
+                                        appendLine("Messgröße: \${record.metric}")
+                                        appendLine("Baseline: \${record.baseline}")
+                                        appendLine("Testgruppe: \${record.testObservation}")
+                                        appendLine("Kontrollgruppe: \${record.comparisonObservation}")
+                                        appendLine("Methode: \${record.method}")
+                                        appendLine("Datenquelle: \${record.dataSource}")
+                                        appendLine("Manueller Ergebnisstatus: \${record.outcome}")
+                                        appendLine("Grenzen: \${record.limitations}")
+                                        appendLine("Gespeicherte Simulationsläufe: \${allRecordRuns.size}")
+                                        appendLine()
+                                        allRecordRuns.groupBy { it.scenario }.forEach { (scenarioName, runs) ->
+                                            val controlRates = runs.map { it.controlErrors * 100.0 / it.sampleSize }
+                                            val testRates = runs.map { it.testErrors * 100.0 / it.sampleSize }
+                                            fun avg(values: List<Double>) = values.average()
+                                            fun sd(values: List<Double>) = kotlin.math.sqrt(values.map { (it - avg(values)) * (it - avg(values)) }.average())
+                                            appendLine("SZENARIO: $scenarioName")
+                                            appendLine("Anzahl Läufe: \${runs.size}")
+                                            appendLine("Kontrollgruppe: Mittel \${"%.2f".format(Locale.ROOT, avg(controlRates))}% | Min \${"%.2f".format(Locale.ROOT, controlRates.minOrNull() ?: 0.0)}% | Max \${"%.2f".format(Locale.ROOT, controlRates.maxOrNull() ?: 0.0)}% | SD \${"%.2f".format(Locale.ROOT, sd(controlRates))} Prozentpunkte")
+                                            appendLine("Testgruppe: Mittel \${"%.2f".format(Locale.ROOT, avg(testRates))}% | Min \${"%.2f".format(Locale.ROOT, testRates.minOrNull() ?: 0.0)}% | Max \${"%.2f".format(Locale.ROOT, testRates.maxOrNull() ?: 0.0)}% | SD \${"%.2f".format(Locale.ROOT, sd(testRates))} Prozentpunkte")
+                                            appendLine()
+                                        }
+                                        appendLine("EINZELERGEBNISSE")
+                                        allRecordRuns.sortedBy { it.timestamp }.forEachIndexed { index, run ->
+                                            appendLine("#\${index + 1} | \${stamp.format(Date(run.timestamp))} | \${run.scenario} | n=\${run.sampleSize} | Kontrolle=\${run.controlErrors}/\${run.sampleSize} (\${"%.2f".format(Locale.ROOT, run.controlErrors * 100.0 / run.sampleSize)}%) | Test=\${run.testErrors}/\${run.sampleSize} (\${"%.2f".format(Locale.ROOT, run.testErrors * 100.0 / run.sampleSize)}%) | Seed=\${run.seed}")
+                                        }
+                                        appendLine()
+                                        appendLine("HINWEIS: Simulationsdaten sind künstlich; sie sind keine realen Messungen und kein empirischer Wahrheitsnachweis.")
+                                    }
+                                    val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS vollständiger Experimentbericht", report))
+                                    Toast.makeText(appContext, "Vollständiger Experimentbericht kopiert", Toast.LENGTH_SHORT).show()
+                                }, modifier = Modifier.fillMaxWidth()) { Text("EXPERIMENTBERICHT — ALLE WERTE KOPIEREN") }
+                                OutlinedButton(onClick = {
+                                    val protocolJson = JSONObject()
+                                        .put("id", record.id).put("timestamp", record.timestamp)
+                                        .put("hypothesis", record.hypothesis).put("metric", record.metric)
+                                        .put("baseline", record.baseline).put("testObservation", record.testObservation)
+                                        .put("comparisonObservation", record.comparisonObservation)
+                                        .put("method", record.method).put("dataSource", record.dataSource)
+                                        .put("outcome", record.outcome).put("limitations", record.limitations)
+                                    val runsJson = JSONArray()
+                                    allRecordRuns.forEach { run ->
+                                        runsJson.put(JSONObject().put("timestamp", run.timestamp)
+                                            .put("scenario", run.scenario).put("sampleSize", run.sampleSize)
+                                            .put("controlErrors", run.controlErrors).put("testErrors", run.testErrors)
+                                            .put("seed", run.seed))
+                                    }
+                                    val bundle = JSONObject().put("format", "NEXUS_EXPERIMENT_BUNDLE_V1")
+                                        .put("protocol", protocolJson).put("simulations", runsJson).toString(2)
+                                    val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS Experiment JSON", bundle))
+                                    Toast.makeText(appContext, "Vollständiges Experiment zum Übertragen kopiert", Toast.LENGTH_SHORT).show()
+                                }, modifier = Modifier.fillMaxWidth()) { Text("VOLLSTÄNDIGES EXPERIMENT KOPIEREN (IMPORTFORMAT)") }
                             }
                         }
                     }
+                    Text("EXPERIMENT ÜBER KOPIERTEN TEXT IMPORTIEREN", color = cyan, fontWeight = FontWeight.Bold)
+                    Text("Füge hier ein zuvor mit „VOLLSTÄNDIGES EXPERIMENT KOPIEREN“ erzeugtes JSON ein. Beim Import wird eine neue Protokoll-ID vergeben; alle Simulationswerte und Seeds bleiben erhalten.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = experimentImportText, onValueChange = { experimentImportText = it },
+                        modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 12,
+                        label = { Text("Vollständiges Experiment hier einfügen (JSON)") }
+                    )
+                    OutlinedButton(onClick = {
+                        try {
+                            val bundle = JSONObject(experimentImportText.trim())
+                            require(bundle.optString("format") == "NEXUS_EXPERIMENT_BUNDLE_V1") { "Unbekanntes Importformat." }
+                            val protocol = bundle.getJSONObject("protocol")
+                            val newProtocolId = UUID.randomUUID().toString()
+                            val importedRecord = NexusExperimentRecord(
+                                id = newProtocolId, timestamp = System.currentTimeMillis(),
+                                hypothesis = protocol.optString("hypothesis"),
+                                metric = protocol.optString("metric"), baseline = protocol.optString("baseline"),
+                                testObservation = protocol.optString("testObservation"),
+                                comparisonObservation = protocol.optString("comparisonObservation"),
+                                method = protocol.optString("method"), dataSource = protocol.optString("dataSource"),
+                                outcome = protocol.optString("outcome", "UNGEKLÄRT"),
+                                limitations = protocol.optString("limitations")
+                            )
+                            require(importedRecord.hypothesis.isNotBlank() && importedRecord.metric.isNotBlank() && importedRecord.method.isNotBlank()) {
+                                "Hypothese, Messgröße und Methode müssen vorhanden sein."
+                            }
+                            memory.saveExperiment(importedRecord)
+                            val importedRuns = bundle.optJSONArray("simulations") ?: JSONArray()
+                            for (i in 0 until importedRuns.length()) {
+                                val item = importedRuns.optJSONObject(i) ?: continue
+                                val sample = item.optInt("sampleSize", 0)
+                                val control = item.optInt("controlErrors", -1)
+                                val test = item.optInt("testErrors", -1)
+                                if (sample <= 0 || control !in 0..sample || test !in 0..sample) continue
+                                memory.saveExperimentSimulation(NexusExperimentSimulation(
+                                    id = UUID.randomUUID().toString(), protocolId = newProtocolId,
+                                    timestamp = item.optLong("timestamp", System.currentTimeMillis()),
+                                    scenario = item.optString("scenario", "IMPORTIERT"),
+                                    sampleSize = sample, controlErrors = control, testErrors = test,
+                                    seed = item.optLong("seed")
+                                ))
+                            }
+                            experimentImportText = ""
+                            refreshEntries()
+                            status = "EXPERIMENT IMPORTIERT — PROTOKOLL UND GÜLTIGE SIMULATIONEN GESPEICHERT"
+                        } catch (e: Exception) {
+                            status = "IMPORT FEHLGESCHLAGEN: " + (e.message ?: "Ungültige Experimentdaten")
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("EXPERIMENT EINFÜGEN & IMPORTIEREN") }
                     Text("Wichtig: GESTÜTZT/WIDERLEGT sind hier manuell dokumentierte Einschätzungen. NEXUS prüft weder die Echtheit der Quelle noch die statistische Gültigkeit automatisch.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
                 }
 
