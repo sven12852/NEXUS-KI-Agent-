@@ -1227,6 +1227,7 @@ private class NexusLivingMemory(context: Context) {
             .map { entry ->
                 val overlap = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet().intersect(queryConcepts).size
                 entry to overlap
+            }
             .filter { it.second > 0 }
             .sortedWith(compareByDescending<Pair<NexusMemoryEntry, Int>> { it.second }.thenByDescending { it.first.timestamp })
             .take(limit).map { it.first }
