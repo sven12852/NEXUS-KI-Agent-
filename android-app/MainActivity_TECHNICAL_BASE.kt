@@ -90,6 +90,21 @@ private class NexusLivingMemory(context: Context) {
 
     init { migrateLegacyEntries() }
 
+    private fun isIndependentMemorySource(source: String): Boolean =
+        source in setOf("OPENAI_API", "USER_NOTE", "EXTERNAL_OBSERVATION", "EXPERIMENT_RESULT")
+
+    fun qualityRelations(): List<NexusMemoryRelation> {
+        val byId = load().associateBy { it.id }
+        return loadRelations().filter { relation ->
+            val from = byId[relation.fromId]
+            val to = byId[relation.toId]
+            from != null && to != null &&
+                isIndependentMemorySource(from.source) && isIndependentMemorySource(to.source) &&
+                relation.sharedConcepts.distinct().size >= 4 && relation.strength >= 0.45 &&
+                !from.title.equals(to.title, true)
+        }
+    }
+
     private fun inferLayer(type: String): String = when {
         type.contains("CONFLICT", true) || type.contains("WIDERSPRUCH", true) -> "CONFLICT"
         type.contains("POTENTIAL", true) || type.contains("HYPOTH", true) -> "POTENTIAL"
@@ -176,7 +191,8 @@ private class NexusLivingMemory(context: Context) {
         val oldEntries = load()
         val existingRelations = loadRelations()
         val additions = mutableListOf<NexusMemoryRelation>()
-        oldEntries.take(80).forEach { old ->
+        if (isIndependentMemorySource(entry.source)) {
+            oldEntries.filter { isIndependentMemorySource(it.source) }.take(80).forEach { old ->
             if (old.id == entry.id) return@forEach
             val shared = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet()
                 .intersect(old.concepts.map { it.lowercase(Locale.ROOT) }.toSet())
@@ -197,6 +213,7 @@ private class NexusLivingMemory(context: Context) {
                     System.currentTimeMillis()
                 ))
             }
+        }
         }
         val selectedAdditions = additions.sortedByDescending { it.strength }.take(3)
         writeEntries(listOf(entry) + oldEntries)
@@ -288,8 +305,10 @@ private class NexusLivingMemory(context: Context) {
         }.filter { it.second > 1.0 }.sortedByDescending { it.second }
         val selected = direct.take(limit).map { it.first }.toMutableList()
         val ids = selected.map { it.id }.toMutableSet()
+        val independentIds = all.filter { isIndependentMemorySource(it.source) }.map { it.id }.toSet()
         val linkedIds = loadRelations()
-            .filter { it.type == "THEMATIC_SIMILARITY" && it.strength >= 0.35 &&
+            .filter { it.type == "THEMATIC_SIMILARITY" && it.strength >= 0.45 &&
+                it.fromId in independentIds && it.toId in independentIds &&
                 (it.fromId in ids || it.toId in ids) }
             .sortedByDescending { it.strength }
             .take(limit * 2)
@@ -543,6 +562,19 @@ private class NexusIntegratedCore(
                     if (child != null && !child.conflict && child.score >= minimumScore) nextParents.add(child)
                     continue
                 }
+                if (parent.scenarioGroup == "FEEDBACK_RULES" && generation == 3) {
+                    val grandchild = if (parent.scenarioPolarity == "STABILIZING") {
+                        addCandidate("Anpassung", "begrenzt", "veränderbare Regel", generation, parent,
+                            "Folgehypothese Generation 3 (stabilisierend): Anpassungen begrenzen Regeländerungen auf unabhängig bestätigte Verbesserungen; ungeprüfte Änderungen werden zurückgehalten.",
+                            "STABILIZING", "FEEDBACK_RULES")
+                    } else {
+                        addCandidate("Dynamik", "verändert", "veränderbare Regel", generation, parent,
+                            "Folgehypothese Generation 3 (destabilisierend): Fehlerverstärkende Dynamik verändert veränderbare Regeln erneut und kann die Abweichung im nächsten Rückkopplungszyklus vergrößern.",
+                            "DESTABILIZING", "FEEDBACK_RULES")
+                    }
+                    if (grandchild != null && !grandchild.conflict && grandchild.score >= minimumScore) nextParents.add(grandchild)
+                    continue
+                }
                 val bridge = bridges[(generation + candidates.size + parent.id.length) % bridges.size]
                 val relationIndex = (generation + parent.id.last().code) % relations.size
                 val first = addCandidate(parent.left, relations[relationIndex], bridge, generation, parent)
@@ -564,7 +596,7 @@ private class NexusIntegratedCore(
         // Otherwise two candidates with the same source concept could crowd out one polarity.
         eligible.filter { it.scenarioGroup == "FEEDBACK_RULES" }
             .sortedWith(compareBy<NexusCoreCandidate> { it.generation }.thenByDescending { it.score })
-            .take(4)
+            .take(6)
             .forEach { accepted.add(it) }
         eligible.filter { it.id !in accepted.map { chosen -> chosen.id } }
             .sortedByDescending { it.score }
@@ -597,7 +629,10 @@ private class NexusIntegratedCore(
         }
         val scenarioCandidates = candidates.filter { it.scenarioGroup == "FEEDBACK_RULES" }
         val scenarioAccepted = accepted.filter { it.scenarioGroup == "FEEDBACK_RULES" }
-        val scenarioDiagnostic = "SCENARIO-DIAG CORE 1.9.3: feedback=$hasFeedback; experience=$hasExperience; rules=$hasRules; depthLimit=$depthLimit; perGenerationLimit=$perGenerationLimit; applicable=$scenariosApplicable; created=${scenarioCandidates.size}; accepted=${scenarioAccepted.size}; polarities=${scenarioCandidates.joinToString(",") { it.scenarioPolarity }}."
+        val scenarioByGeneration = scenarioCandidates.groupingBy { it.generation }.eachCount().toSortedMap()
+        val scenarioLineage = scenarioCandidates.sortedWith(compareBy<NexusCoreCandidate> { it.generation }.thenBy { it.scenarioPolarity })
+            .joinToString(" | ") { "G${it.generation}:${it.scenarioPolarity}->${it.parentId ?: "START"}" }
+        val scenarioDiagnostic = "SCENARIO-DIAG CORE 2.0: feedback=$hasFeedback; experience=$hasExperience; rules=$hasRules; depthLimit=$depthLimit; perGenerationLimit=$perGenerationLimit; applicable=$scenariosApplicable; created=${scenarioCandidates.size}; accepted=${scenarioAccepted.size}; byGeneration=$scenarioByGeneration; lineage=$scenarioLineage."
         val explanation = "$explanationBase $scenarioDiagnostic"
         return NexusCoreReport(candidates, accepted, decision, explanation, memories.size, reached, conflicts, buildMemoryLinks(memories), contrastCount)
     }
@@ -849,7 +884,8 @@ private fun NexusIntegratedApp(appContext: Context) {
                                 appendLine()
                                 appendLine("=== LIVING MEMORY ===")
                                 appendLine("Gesamteinträge: " + entries.size + " / " + NEXUS_MEMORY_LIMIT)
-                                appendLine("Beziehungen: " + relations.size)
+                                appendLine("Historische Beziehungen: " + relations.size)
+                                appendLine("Qualitätsbeziehungen (unabhängige Quellen): " + memory.qualityRelations().size)
                                 appendLine("Entwicklungsereignisse: " + evolutionEvents.size)
                                 listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
                                     appendLine(layerName + ": " + entries.count { it.layer == layerName })
@@ -877,7 +913,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     appendLine()
                                 }
                                 appendLine("=== GESPEICHERTE BEZIEHUNGEN ===")
-                                relations.take(20).forEach { relation ->
+                                memory.qualityRelations().take(20).forEach { relation ->
                                     val fromTitle = entries.firstOrNull { it.id == relation.fromId }?.title ?: relation.fromId.take(8)
                                     val toTitle = entries.firstOrNull { it.id == relation.toId }?.title ?: relation.toId.take(8)
                                     appendLine(fromTitle + " <-> " + toTitle + " | " + relation.type +
@@ -898,7 +934,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     appendLine("Akzeptiert: " + report.accepted.size)
                                     appendLine("Tiefe erreicht: " + report.depthReached)
                                     appendLine("Mögliche Konflikte: " + report.conflictCount)
-                                    report.candidates.take(12).forEach { candidate ->
+                                    report.candidates.take(24).forEach { candidate ->
                                         appendLine("- G" + candidate.generation + ": " + candidate.statement +
                                             " | Score=" + "%.1f".format(Locale.ROOT, candidate.score) +
                                             " | Konflikt=" + candidate.conflict +
@@ -1167,16 +1203,17 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("BERICHT IM GEDÄCHTNIS SPEICHERN") }
                 }
 
-                NexusPanel("LIVING MEMORY 1.3") {
+                NexusPanel("LIVING MEMORY 2.0") {
                     Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
-                    Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Beziehungen: ${relations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
+                    val qualityRelations = memory.qualityRelations()
+                    Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Historische Beziehungen: ${relations.size} • Qualitätsbeziehungen: ${qualityRelations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
                     listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
                         Text("$layerName: ${entries.count { it.layer == layerName }}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (relations.isNotEmpty()) {
-                        Text("GESPEICHERTE BEZIEHUNGEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                    if (qualityRelations.isNotEmpty()) {
+                        Text("QUALITÄTSBEZIEHUNGEN AUS UNABHÄNGIGEN QUELLEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
                         val titles = entries.associate { it.id to it.title }
-                        relations.take(6).forEach { relation ->
+                        qualityRelations.take(6).forEach { relation ->
                             Text(
                                 "${titles[relation.fromId] ?: "Erinnerung"} ↔ ${titles[relation.toId] ?: "Erinnerung"} • ${relation.sharedConcepts.take(4).joinToString(", ")}",
                                 color = Color.LightGray, style = MaterialTheme.typography.bodySmall
@@ -1207,7 +1244,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("LOKALES GEDÄCHTNIS LÖSCHEN") }
                 }
 
-                Text("NEXUS ∞ • CORE 1.9 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
+                Text("NEXUS ∞ • CORE 2.0 • EXPERIMENTELLER PROTOTYP", color = Color.Gray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
