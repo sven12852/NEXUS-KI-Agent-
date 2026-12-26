@@ -478,12 +478,12 @@ private class NexusEvolutionEngine {
             if (conflictTrend != null) insights.add("Mögliche Widersprüche: " + signed(conflictTrend.toDouble()) + " gegenüber dem letzten Zyklus.")
         }
         val assessment = when {
-            current.accepted.isEmpty() -> "KEINE BESTÄTIGTE ENTWICKLUNG: Der aktuelle CORE-Zyklus hat keine akzeptierten Kandidaten geliefert.")
-            ordered.isEmpty() -> "BASELINE: Der erste Zyklus wurde als Vergleichsbasis erfasst.")
-            conflictTrend != null && conflictTrend > 0 -> "PRÜFUNG ERFORDERLICH: Die Zahl möglicher Widersprüche ist gestiegen.")
-            scoreTrend != null && scoreTrend > 2.0 && newItems.isNotEmpty() -> "POSITIVE HEURISTISCHE TENDENZ: Neue Hypothesen und ein höherer mittlerer Score wurden erkannt.")
-            recurring.isNotEmpty() -> "KONTINUITÄT: Frühere Hypothesen treten erneut auf; ihre Gültigkeit ist damit noch nicht bewiesen.")
-            else -> "VERÄNDERUNG ERKANNT: Die Ergebnisse unterscheiden sich, ein klarer positiver Trend ist aber nicht belegt.")
+            current.accepted.isEmpty() -> "KEINE BESTÄTIGTE ENTWICKLUNG: Der aktuelle CORE-Zyklus hat keine akzeptierten Kandidaten geliefert."
+            ordered.isEmpty() -> "BASELINE: Der erste Zyklus wurde als Vergleichsbasis erfasst."
+            conflictTrend != null && conflictTrend > 0 -> "PRÜFUNG ERFORDERLICH: Die Zahl möglicher Widersprüche ist gestiegen."
+            scoreTrend != null && scoreTrend > 2.0 && newItems.isNotEmpty() -> "POSITIVE HEURISTISCHE TENDENZ: Neue Hypothesen und ein höherer mittlerer Score wurden erkannt."
+            recurring.isNotEmpty() -> "KONTINUITÄT: Frühere Hypothesen treten erneut auf; ihre Gültigkeit ist damit noch nicht bewiesen."
+            else -> "VERÄNDERUNG ERKANNT: Die Ergebnisse unterscheiden sich, ein klarer positiver Trend ist aber nicht belegt."
         }
         return NexusEvolutionReport(ordered.size + 1, newItems, recurring, changed, currentAverage, scoreTrend, current.conflictCount, conflictTrend, assessment, insights)
     }
