@@ -441,6 +441,65 @@ private class NexusIntegratedCore(
     }
 }
 
+private data class NexusEvolutionReport(
+    val cycleCount: Int, val newHypotheses: List<String>, val recurringHypotheses: List<String>,
+    val changedHypotheses: List<String>, val averageScore: Double, val scoreTrend: Double?,
+    val conflictCount: Int, val conflictTrend: Int?, val assessment: String, val insights: List<String>
+)
+
+private class NexusEvolutionEngine {
+    fun evaluate(current: NexusCoreReport, previousReports: List<NexusMemoryEntry>): NexusEvolutionReport {
+        val ordered = previousReports.sortedByDescending { it.timestamp }
+        val latest = ordered.firstOrNull()
+        val currentStatements = current.accepted.map { it.statement }.distinct()
+        val previousStatements = latest?.let { extractStatements(it.content) } ?: emptyList()
+        val allPrevious = ordered.flatMap { extractStatements(it.content) }
+        val newItems = currentStatements.filter { item ->
+            previousStatements.none { it.equals(item, true) }
+        }
+        val recurring = currentStatements.filter { item ->
+            allPrevious.any { it.equals(item, true) }
+        }
+        val changed = previousStatements.filter { old ->
+            currentStatements.none { it.equals(old, true) }
+        }.take(8)
+        val currentAverage = current.accepted.map { it.score }.average().takeIf { it.isFinite() } ?: 0.0
+        val previousAverage = latest?.let { extractScores(it.content).average().takeIf { value -> value.isFinite() } }
+        val scoreTrend = if (previousAverage != null) currentAverage - previousAverage else null
+        val previousConflicts = latest?.let { extractConflictCount(it.content) }
+        val conflictTrend = previousConflicts?.let { current.conflictCount - it }
+        val insights = mutableListOf<String>()
+        if (ordered.isEmpty()) insights.add("Ausgangsbasis erstellt: Dieser CORE-Zyklus ist der erste gespeicherte Vergleichspunkt.")
+        else {
+            insights.add(newItems.size.toString() + " neue akzeptierte Hypothese(n) gegenüber dem letzten Zyklus.")
+            insights.add(recurring.size.toString() + " Hypothese(n) sind in früheren Zyklen erneut aufgetaucht.")
+            insights.add(changed.size.toString() + " frühere Hypothese(n) sind im aktuellen Zyklus nicht erneut vertreten.")
+            if (scoreTrend != null) insights.add("Mittlerer Score: " + signed(scoreTrend) + " Punkte gegenüber dem letzten Zyklus.")
+            if (conflictTrend != null) insights.add("Mögliche Widersprüche: " + signed(conflictTrend.toDouble()) + " gegenüber dem letzten Zyklus.")
+        }
+        val assessment = when {
+            current.accepted.isEmpty() -> "KEINE BESTÄTIGTE ENTWICKLUNG: Der aktuelle CORE-Zyklus hat keine akzeptierten Kandidaten geliefert.")
+            ordered.isEmpty() -> "BASELINE: Der erste Zyklus wurde als Vergleichsbasis erfasst.")
+            conflictTrend != null && conflictTrend > 0 -> "PRÜFUNG ERFORDERLICH: Die Zahl möglicher Widersprüche ist gestiegen.")
+            scoreTrend != null && scoreTrend > 2.0 && newItems.isNotEmpty() -> "POSITIVE HEURISTISCHE TENDENZ: Neue Hypothesen und ein höherer mittlerer Score wurden erkannt.")
+            recurring.isNotEmpty() -> "KONTINUITÄT: Frühere Hypothesen treten erneut auf; ihre Gültigkeit ist damit noch nicht bewiesen.")
+            else -> "VERÄNDERUNG ERKANNT: Die Ergebnisse unterscheiden sich, ein klarer positiver Trend ist aber nicht belegt.")
+        }
+        return NexusEvolutionReport(ordered.size + 1, newItems, recurring, changed, currentAverage, scoreTrend, current.conflictCount, conflictTrend, assessment, insights)
+    }
+
+    private fun extractStatements(content: String): List<String> =
+        Regex("(?m)^\\d+\\.\\s*(.+)$").findAll(content).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.distinct()
+
+    private fun extractScores(content: String): List<Double> =
+        Regex("(?m)^Bewertung:\\s*([0-9]+(?:\\.[0-9]+)?)").findAll(content).mapNotNull { it.groupValues[1].toDoubleOrNull() }.toList()
+
+    private fun extractConflictCount(content: String): Int? =
+        Regex("(?i)MÖGLICHE WIDERSPRÜCHE:\\s*(\\d+)").find(content)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+    private fun signed(value: Double): String = (if (value > 0) "+" else "") + "%.1f".format(Locale.ROOT, value)
+}
+
 private fun nexusExtractConcepts(text: String): List<String> {
     val ignored = setOf(
         "aber", "auch", "oder", "und", "der", "die", "das", "ein", "eine",
@@ -465,6 +524,7 @@ private fun NexusIntegratedApp(appContext: Context) {
     val relations = remember { mutableStateListOf<NexusMemoryRelation>().apply { addAll(memory.loadRelations()) } }
     val evolutionEvents = remember { mutableStateListOf<NexusMemoryEvent>().apply { addAll(memory.loadEvents()) } }
     val core = remember { NexusIntegratedCore() }
+    val evolutionEngine = remember { NexusEvolutionEngine() }
 
     var prompt by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
@@ -473,6 +533,7 @@ private fun NexusIntegratedApp(appContext: Context) {
     var autoSave by remember { mutableStateOf(true) }
     var latestAnswer by remember { mutableStateOf("Noch kein CORE-Bericht vorhanden.") }
     var coreReport by remember { mutableStateOf<NexusCoreReport?>(null) }
+    var evolutionReport by remember { mutableStateOf<NexusEvolutionReport?>(null) }
     var depth by remember { mutableStateOf(2f) }
 
     val cyan = Color(0xFF55E6F2)
@@ -571,8 +632,11 @@ private fun NexusIntegratedApp(appContext: Context) {
                             } else {
                                 val query = prompt.trim()
                                 val relevant = memory.relevant(query, 10)
+                                val previousCoreReports = memory.load().filter { it.type == "CORE_REPORT" }
                                 val report = core.run(query, relevant, depth.toInt())
                                 coreReport = report
+                                val evolution = evolutionEngine.evaluate(report, previousCoreReports)
+                                evolutionReport = evolution
                                 latestAnswer = buildString {
                                     appendLine("CORE-ENTSCHEIDUNG: ${report.decision}")
                                     appendLine("ERKLÄRUNG: ${report.explanation}")
@@ -627,6 +691,24 @@ private fun NexusIntegratedApp(appContext: Context) {
                                         layer = "META", confidence = 0.55,
                                         source = "NEXUS_META_ENGINE", parentIds = listOf(coreEntry.id)
                                     )
+                                    val evolutionText = buildString {
+                                        appendLine(evolution.assessment)
+                                        appendLine("Verglichene Zyklen: " + evolution.cycleCount)
+                                        appendLine("Mittlerer Kandidaten-Score: " + "%.1f".format(Locale.ROOT, evolution.averageScore))
+                                        evolution.scoreTrend?.let { appendLine("Score-Veränderung: " + "%.1f".format(Locale.ROOT, it)) }
+                                        evolution.conflictTrend?.let { appendLine("Widerspruchs-Veränderung: " + it) }
+                                        evolution.insights.forEach { appendLine("• " + it) }
+                                        if (evolution.newHypotheses.isNotEmpty()) appendLine("NEUE HYPOTHESEN: " + evolution.newHypotheses.joinToString(" | "))
+                                        if (evolution.recurringHypotheses.isNotEmpty()) appendLine("WIEDERKEHRENDE HYPOTHESEN: " + evolution.recurringHypotheses.joinToString(" | "))
+                                        if (evolution.changedHypotheses.isNotEmpty()) appendLine("NICHT MEHR AUFGETAUCHT: " + evolution.changedHypotheses.joinToString(" | "))
+                                        appendLine("Bewertung basiert auf deterministischen Heuristiken, nicht auf empirischem Wahrheitsnachweis.")
+                                    }
+                                    val evolutionEntry = saveMemory(
+                                        "EVOLUTION_ANALYSIS", "Evolution Engine Auswertung", evolutionText,
+                                        layer = "EVOLUTION", confidence = 0.6, source = "NEXUS_EVOLUTION_ENGINE",
+                                        parentIds = listOf(coreEntry.id)
+                                    )
+                                    memory.recordEvent(evolutionEntry.id, "EVOLUTION_ANALYSIS", evolution.assessment)
                                     refreshEntries()
                                 }
                             }
@@ -664,6 +746,27 @@ private fun NexusIntegratedApp(appContext: Context) {
                     }
                 }
 
+                NexusPanel("EVOLUTION ENGINE 1.0") {
+                    val evolution = evolutionReport
+                    if (evolution == null) {
+                        Text("Noch keine Entwicklungszyklen verglichen. Starte zuerst einen lokalen CORE-Zyklus.", color = Color.LightGray)
+                    } else {
+                        Text(evolution.assessment, color = cyan, fontWeight = FontWeight.Bold)
+                        Text("Verglichene Zyklen: " + evolution.cycleCount + " • Mittlerer Score: " + "%.1f".format(Locale.ROOT, evolution.averageScore), color = Color.LightGray)
+                        evolution.scoreTrend?.let { Text("Score-Trend: " + (if (it > 0) "+" else "") + "%.1f".format(Locale.ROOT, it), color = Color.LightGray) }
+                        evolution.conflictTrend?.let { Text("Widerspruchs-Trend: " + (if (it > 0) "+" else "") + it, color = Color.LightGray) }
+                        evolution.insights.forEach { Text("• " + it, color = Color.LightGray, style = MaterialTheme.typography.bodySmall) }
+                        if (evolution.newHypotheses.isNotEmpty()) {
+                            Text("NEUE HYPOTHESEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                            evolution.newHypotheses.take(5).forEach { Text("＋ " + it, color = Color.LightGray, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        if (evolution.recurringHypotheses.isNotEmpty()) {
+                            Text("WIEDERKEHRENDE HYPOTHESEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                            evolution.recurringHypotheses.take(5).forEach { Text("↻ " + it, color = Color.LightGray, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        Text("Die Auswertung wird bei aktiviertem Auto-Speichern dauerhaft in Living Memory abgelegt. Wiederholung bedeutet noch keinen Wahrheitsnachweis.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 NexusPanel("KI-KOLLABORATION") {
                     OutlinedTextField(
                         value = token,
