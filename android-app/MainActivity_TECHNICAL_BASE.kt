@@ -472,6 +472,25 @@ private class NexusExperienceArchive(context: Context) :
         return result
     }
 
+    @Synchronized fun loadAll(): List<NexusArchivedExperience> {
+        val result = mutableListOf<NexusArchivedExperience>()
+        readableDatabase.rawQuery(
+            "SELECT archive_id, entry_id, archive_version, recorded_at, reason, snapshot " +
+                "FROM experience_versions ORDER BY recorded_at ASC, archive_id ASC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                try {
+                    result.add(NexusArchivedExperience(
+                        cursor.getLong(0), cursor.getString(1), cursor.getInt(2),
+                        cursor.getLong(3), cursor.getString(4), decode(cursor.getString(5))
+                    ))
+                } catch (_: Exception) { }
+            }
+        }
+        return result
+    }
+
     @Synchronized fun count(): Long {
         readableDatabase.rawQuery("SELECT COUNT(*) FROM experience_versions", null).use {
             return if (it.moveToFirst()) it.getLong(0) else 0L
@@ -1005,6 +1024,102 @@ private class NexusLivingMemory(context: Context) {
                 .put("status", item.status).put("createdAt", item.createdAt))
         }
         prefs.edit().putString(proposalKey, array.toString()).apply()
+    }
+
+    fun exportCompleteMemoryJson(): String {
+        fun entryJson(entry: NexusMemoryEntry): JSONObject {
+            val concepts = JSONArray()
+            entry.concepts.forEach { concepts.put(it) }
+            val parents = JSONArray()
+            entry.parentIds.forEach { parents.put(it) }
+            return JSONObject()
+                .put("id", entry.id).put("timestamp", entry.timestamp)
+                .put("type", entry.type).put("title", entry.title)
+                .put("content", entry.content).put("concepts", concepts)
+                .put("version", entry.version).put("layer", entry.layer)
+                .put("status", entry.status).put("confidence", entry.confidence)
+                .put("source", entry.source).put("parentIds", parents)
+                .put("updatedAt", entry.updatedAt)
+                .put("evidenceType", entry.evidenceType)
+                .put("evidenceMethod", entry.evidenceMethod)
+                .put("evidenceReference", entry.evidenceReference)
+                .put("reviewStatus", entry.reviewStatus)
+        }
+        val archive = JSONArray()
+        experienceArchive.loadAll().forEach { item ->
+            archive.put(JSONObject()
+                .put("archiveId", item.archiveId).put("entryId", item.entryId)
+                .put("archiveVersion", item.archiveVersion).put("recordedAt", item.recordedAt)
+                .put("reason", item.reason).put("snapshot", entryJson(item.entry)))
+        }
+        val active = JSONArray()
+        load().forEach { active.put(entryJson(it)) }
+        val relationArray = JSONArray()
+        loadRelations().forEach { item ->
+            val concepts = JSONArray()
+            item.sharedConcepts.forEach { concepts.put(it) }
+            relationArray.put(JSONObject().put("id", item.id).put("fromId", item.fromId)
+                .put("toId", item.toId).put("type", item.type).put("sharedConcepts", concepts)
+                .put("strength", item.strength).put("createdAt", item.createdAt))
+        }
+        val eventArray = JSONArray()
+        loadEvents().forEach { item ->
+            eventArray.put(JSONObject().put("id", item.id).put("entryId", item.entryId)
+                .put("event", item.event).put("details", item.details).put("timestamp", item.timestamp))
+        }
+        val reviewArray = JSONArray()
+        loadEvidenceReviewHistory("").forEach { item ->
+            reviewArray.put(JSONObject().put("id", item.id).put("entryId", item.entryId)
+                .put("timestamp", item.timestamp).put("previousStatus", item.previousStatus)
+                .put("newStatus", item.newStatus).put("method", item.method)
+                .put("reference", item.reference).put("entryVersion", item.entryVersion))
+        }
+        val experimentArray = JSONArray()
+        loadExperiments().forEach { item ->
+            experimentArray.put(JSONObject().put("id", item.id).put("timestamp", item.timestamp)
+                .put("hypothesis", item.hypothesis).put("metric", item.metric).put("baseline", item.baseline)
+                .put("testObservation", item.testObservation).put("comparisonObservation", item.comparisonObservation)
+                .put("method", item.method).put("dataSource", item.dataSource)
+                .put("outcome", item.outcome).put("limitations", item.limitations))
+        }
+        val simulationArray = JSONArray()
+        loadExperimentSimulations().forEach { item ->
+            simulationArray.put(JSONObject().put("id", item.id).put("protocolId", item.protocolId)
+                .put("timestamp", item.timestamp).put("scenario", item.scenario)
+                .put("sampleSize", item.sampleSize).put("controlErrors", item.controlErrors)
+                .put("testErrors", item.testErrors).put("seed", item.seed)
+                .put("pairedData", item.pairedData).put("controlOnlyErrors", item.controlOnlyErrors)
+                .put("testOnlyErrors", item.testOnlyErrors))
+        }
+        val hypothesisArray = JSONArray()
+        loadHypotheses().forEach { item ->
+            hypothesisArray.put(JSONObject().put("id", item.id).put("statement", item.statement)
+                .put("version", item.version).put("parentId", item.parentId)
+                .put("generation", item.generation).put("score", item.score)
+                .put("status", item.status).put("recurrenceCount", item.recurrenceCount)
+                .put("firstSeenAt", item.firstSeenAt).put("lastSeenAt", item.lastSeenAt))
+        }
+        val proposalArray = JSONArray()
+        loadRuleProposals().forEach { item ->
+            proposalArray.put(JSONObject().put("id", item.id).put("hypothesisId", item.hypothesisId)
+                .put("proposedChange", item.proposedChange).put("rationale", item.rationale)
+                .put("testPlan", item.testPlan).put("rollbackCondition", item.rollbackCondition)
+                .put("status", item.status).put("createdAt", item.createdAt))
+        }
+        return JSONObject()
+            .put("format", "NEXUS_COMPLETE_MEMORY_EXPORT_V1")
+            .put("createdAt", System.currentTimeMillis())
+            .put("note", "Enthält gespeicherte lokale Daten. API-Schlüssel und Bridge-Token werden absichtlich nicht exportiert.")
+            .put("counts", JSONObject().put("archiveVersions", experienceArchive.count())
+                .put("activeEntries", active.length()).put("relations", relationArray.length())
+                .put("events", eventArray.length()).put("evidenceReviews", reviewArray.length())
+                .put("experiments", experimentArray.length()).put("simulations", simulationArray.length())
+                .put("hypotheses", hypothesisArray.length()).put("ruleProposals", proposalArray.length()))
+            .put("experienceArchive", archive).put("activeEntries", active)
+            .put("relations", relationArray).put("events", eventArray)
+            .put("evidenceReviewHistory", reviewArray).put("experiments", experimentArray)
+            .put("experimentSimulations", simulationArray).put("hypotheses", hypothesisArray)
+            .put("ruleProposals", proposalArray).toString(2)
     }
 
     // Deliberately no destructive clear operation: historical experiences are append-only.
@@ -2737,6 +2852,20 @@ private fun NexusIntegratedApp(appContext: Context) {
 
                 NexusPanel("LIVING MEMORY 3.2 — ERFAHRUNGSARCHIV") {
                     Text("Rückwärtskompatibel: bisherige Einträge wurden in ein append-only SQLite-Archiv übernommen. Korrekturen und neue Erfahrungen werden als weitere Version gespeichert. CORE-Rückblicke und Aufgabenabrufe können ältere Archivversionen mit berücksichtigen.", color = Color.LightGray)
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val completeExport = memory.exportCompleteMemoryJson()
+                                val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS vollständiger Speicherexport", completeExport))
+                                Toast.makeText(appContext, "Gesamter Speicherinhalt kopiert. Bitte hier einfügen.", Toast.LENGTH_LONG).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(appContext, "Speicherexport fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}", Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("GESAMTEN SPEICHER KOPIEREN") }
+                    Text("Export umfasst das vollständige lokale Erfahrungsarchiv und die gespeicherten Beziehungen, Ereignisse, Prüfverläufe, Experimente, Simulationen, Hypothesen und Regelvorschläge. Zugangsschlüssel werden nicht exportiert.", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                     val qualityRelations = memory.qualityRelations()
                     Text("Aktiver Index: ${entries.size} / $NEXUS_MEMORY_LIMIT • Archivversionen: ${memory.archivedExperienceCount()} • Historische Beziehungen: ${relations.size} • Qualitätsbeziehungen: ${qualityRelations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
                     val comparisons = memory.recentExperienceComparisons(5)
