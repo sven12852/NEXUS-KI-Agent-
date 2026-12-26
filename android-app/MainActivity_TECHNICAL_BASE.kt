@@ -155,6 +155,12 @@ private data class NexusMemoryEvent(
     val details: String, val timestamp: Long
 )
 
+private data class NexusEvidenceReviewEvent(
+    val id: String, val entryId: String, val timestamp: Long,
+    val previousStatus: String, val newStatus: String,
+    val method: String, val reference: String, val entryVersion: Int
+)
+
 private class NexusLivingMemory(context: Context) {
     private val prefs = context.getSharedPreferences(NEXUS_PREFS, Context.MODE_PRIVATE)
     private val relationKey = "relations_v1"
@@ -162,6 +168,7 @@ private class NexusLivingMemory(context: Context) {
     private val experimentKey = "experiments_v1"
     private val hypothesisKey = "hypotheses_v1"
     private val proposalKey = "rule_proposals_v1"
+    private val evidenceReviewHistoryKey = "evidence_review_history_v1"
     private val relationLimit = 2000
     private val eventLimit = 500
 
@@ -276,6 +283,50 @@ private class NexusLivingMemory(context: Context) {
         } catch (_: Exception) { /* preserve unreadable legacy data untouched */ }
     }
 
+    @Synchronized fun loadEvidenceReviewHistory(entryId: String): List<NexusEvidenceReviewEvent> {
+        val raw = prefs.getString(evidenceReviewHistoryKey, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    if (obj.optString("entryId") != entryId) continue
+                    add(NexusEvidenceReviewEvent(
+                        id = obj.optString("id"),
+                        entryId = entryId,
+                        timestamp = obj.optLong("timestamp"),
+                        previousStatus = obj.optString("previousStatus", "UNGEPRUEFT"),
+                        newStatus = obj.optString("newStatus", "UNGEPRUEFT"),
+                        method = obj.optString("method", ""),
+                        reference = obj.optString("reference", ""),
+                        entryVersion = obj.optInt("entryVersion", 1)
+                    ))
+                }
+            }.sortedByDescending { it.timestamp }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun appendEvidenceReviewEvent(event: NexusEvidenceReviewEvent) {
+        val raw = prefs.getString(evidenceReviewHistoryKey, "[]") ?: "[]"
+        val array = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+        val obj = JSONObject()
+            .put("id", event.id)
+            .put("entryId", event.entryId)
+            .put("timestamp", event.timestamp)
+            .put("previousStatus", event.previousStatus)
+            .put("newStatus", event.newStatus)
+            .put("method", event.method)
+            .put("reference", event.reference)
+            .put("entryVersion", event.entryVersion)
+        val combined = JSONArray().put(obj)
+        for (i in 0 until array.length()) {
+            if (combined.length() >= 500) break
+            val old = array.optJSONObject(i) ?: continue
+            combined.put(old)
+        }
+        prefs.edit().putString(evidenceReviewHistoryKey, combined.toString()).apply()
+    }
+
     @Synchronized fun updateEvidenceReview(
         entryId: String, evidenceMethod: String, evidenceReference: String, reviewStatus: String
     ): Boolean {
@@ -283,14 +334,25 @@ private class NexusLivingMemory(context: Context) {
         if (reviewStatus !in allowed) return false
         val current = load()
         val target = current.firstOrNull { it.id == entryId } ?: return false
+        val now = System.currentTimeMillis()
         val updated = target.copy(
             evidenceMethod = evidenceMethod.trim().ifBlank { "NICHT_DOKUMENTIERT" },
             evidenceReference = evidenceReference.trim(),
             reviewStatus = reviewStatus,
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = now,
             version = target.version + 1
         )
         writeEntries(current.map { if (it.id == entryId) updated else it })
+        appendEvidenceReviewEvent(NexusEvidenceReviewEvent(
+            id = UUID.randomUUID().toString(),
+            entryId = entryId,
+            timestamp = now,
+            previousStatus = target.reviewStatus,
+            newStatus = reviewStatus,
+            method = updated.evidenceMethod,
+            reference = updated.evidenceReference,
+            entryVersion = updated.version
+        ))
         return true
     }
 
@@ -1705,6 +1767,22 @@ private fun NexusIntegratedApp(appContext: Context) {
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("PRÜFANGABEN SPEICHERN") }
+                        val reviewHistory = memory.loadEvidenceReviewHistory(selectedEvidenceId)
+                        Text("PRÜFVERLAUF (NEUESTE ZUERST)", color = cyan, fontWeight = FontWeight.Bold)
+                        if (reviewHistory.isEmpty()) {
+                            Text("Noch keine gespeicherten Prüfänderungen.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            reviewHistory.take(6).forEach { event ->
+                                val dateText = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY).format(Date(event.timestamp))
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("${dateText} • ${event.previousStatus} → ${event.newStatus}", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    Text("Version ${event.entryVersion} • Methode: ${event.method}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                    if (event.reference.isNotBlank()) {
+                                        Text("Referenz: ${event.reference}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
                     }
                     Text("EINTRÄGE ZUR AUSWAHL", color = cyan, fontWeight = FontWeight.Bold)
                     entries.take(12).forEach { entry ->
