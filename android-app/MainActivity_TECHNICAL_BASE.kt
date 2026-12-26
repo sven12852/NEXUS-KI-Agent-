@@ -61,17 +61,39 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class NexusMemoryEntry(
-    val id: String,
-    val timestamp: Long,
-    val type: String,
-    val title: String,
-    val content: String,
-    val concepts: List<String>,
-    val version: Int
+    val id: String, val timestamp: Long, val type: String, val title: String,
+    val content: String, val concepts: List<String>, val version: Int,
+    val layer: String = "EXPERIENCE", val status: String = "ACTIVE",
+    val confidence: Double = 0.5, val source: String = "LEGACY_MIGRATION",
+    val parentIds: List<String> = emptyList(), val updatedAt: Long = timestamp
+)
+
+private data class NexusMemoryRelation(
+    val id: String, val fromId: String, val toId: String, val type: String,
+    val sharedConcepts: List<String>, val strength: Double, val createdAt: Long
+)
+
+private data class NexusMemoryEvent(
+    val id: String, val entryId: String, val event: String,
+    val details: String, val timestamp: Long
 )
 
 private class NexusLivingMemory(context: Context) {
     private val prefs = context.getSharedPreferences(NEXUS_PREFS, Context.MODE_PRIVATE)
+    private val relationKey = "relations_v1"
+    private val eventKey = "evolution_events_v1"
+    private val relationLimit = 2000
+    private val eventLimit = 500
+
+    init { migrateLegacyEntries() }
+
+    private fun inferLayer(type: String): String = when {
+        type.contains("CONFLICT", true) || type.contains("WIDERSPRUCH", true) -> "CONFLICT"
+        type.contains("POTENTIAL", true) || type.contains("HYPOTH", true) -> "POTENTIAL"
+        type.contains("META", true) -> "META"
+        type.contains("CORE", true) || type.contains("EVOLUTION", true) -> "EVOLUTION"
+        else -> "EXPERIENCE"
+    }
 
     fun load(): List<NexusMemoryEntry> {
         val raw = prefs.getString(NEXUS_ENTRIES, "[]") ?: "[]"
@@ -80,73 +102,183 @@ private class NexusLivingMemory(context: Context) {
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
-                    val conceptArray = obj.optJSONArray("concepts") ?: JSONArray()
+                    val conceptsArray = obj.optJSONArray("concepts") ?: JSONArray()
                     val concepts = buildList {
-                        for (j in 0 until conceptArray.length()) {
-                            val value = conceptArray.optString(j)
+                        for (j in 0 until conceptsArray.length()) {
+                            val value = conceptsArray.optString(j)
                             if (value.isNotBlank()) add(value)
                         }
                     }
-                    add(
-                        NexusMemoryEntry(
-                            id = obj.optString("id"),
-                            timestamp = obj.optLong("timestamp"),
-                            type = obj.optString("type", "ERFAHRUNG"),
-                            title = obj.optString("title"),
-                            content = obj.optString("content"),
-                            concepts = concepts,
-                            version = obj.optInt("version", 1)
-                        )
-                    )
+                    val parentsArray = obj.optJSONArray("parentIds") ?: JSONArray()
+                    val parents = buildList {
+                        for (j in 0 until parentsArray.length()) {
+                            val value = parentsArray.optString(j)
+                            if (value.isNotBlank()) add(value)
+                        }
+                    }
+                    val stamp = obj.optLong("timestamp", System.currentTimeMillis())
+                    val kind = obj.optString("type", "ERFAHRUNG")
+                    add(NexusMemoryEntry(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        timestamp = stamp, type = kind, title = obj.optString("title"),
+                        content = obj.optString("content"), concepts = concepts,
+                        version = obj.optInt("version", 1),
+                        layer = obj.optString("layer").ifBlank { inferLayer(kind) },
+                        status = obj.optString("status", "ACTIVE"),
+                        confidence = obj.optDouble("confidence", 0.5).coerceIn(0.0, 1.0),
+                        source = obj.optString("source", "LEGACY_MIGRATION"),
+                        parentIds = parents, updatedAt = obj.optLong("updatedAt", stamp)
+                    ))
                 }
             }.sortedByDescending { it.timestamp }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        } catch (_: Exception) { emptyList() }
     }
 
-    @Synchronized
-    fun save(entry: NexusMemoryEntry) {
-        val all = load().toMutableList()
-        all.add(0, entry)
+    private fun writeEntries(items: List<NexusMemoryEntry>) {
         val array = JSONArray()
-        all.take(NEXUS_MEMORY_LIMIT).reversed().forEach { item ->
+        items.take(NEXUS_MEMORY_LIMIT).reversed().forEach { item ->
             val concepts = JSONArray()
             item.concepts.forEach { concepts.put(it) }
-            array.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("timestamp", item.timestamp)
-                    .put("type", item.type)
-                    .put("title", item.title)
-                    .put("content", item.content)
-                    .put("concepts", concepts)
-                    .put("version", item.version)
-            )
+            val parents = JSONArray()
+            item.parentIds.forEach { parents.put(it) }
+            array.put(JSONObject()
+                .put("id", item.id).put("timestamp", item.timestamp)
+                .put("type", item.type).put("title", item.title)
+                .put("content", item.content).put("concepts", concepts)
+                .put("version", item.version).put("layer", item.layer)
+                .put("status", item.status).put("confidence", item.confidence)
+                .put("source", item.source).put("parentIds", parents)
+                .put("updatedAt", item.updatedAt))
         }
         prefs.edit().putString(NEXUS_ENTRIES, array.toString()).apply()
     }
 
+    @Synchronized private fun migrateLegacyEntries() {
+        val raw = prefs.getString(NEXUS_ENTRIES, null) ?: return
+        try {
+            val array = JSONArray(raw)
+            var needs = false
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                if (!obj.has("layer") || !obj.has("status") || !obj.has("confidence")) {
+                    needs = true
+                    break
+                }
+            }
+            if (needs) writeEntries(load())
+        } catch (_: Exception) { /* preserve unreadable legacy data untouched */ }
+    }
+
+    @Synchronized fun save(entry: NexusMemoryEntry) {
+        val oldEntries = load()
+        val additions = mutableListOf<NexusMemoryRelation>()
+        oldEntries.take(80).forEach { old ->
+            if (old.id == entry.id) return@forEach
+            val shared = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet()
+                .intersect(old.concepts.map { it.lowercase(Locale.ROOT) }.toSet())
+            if (shared.size >= 2) {
+                val base = minOf(entry.concepts.toSet().size, old.concepts.toSet().size).coerceAtLeast(1)
+                additions.add(NexusMemoryRelation(
+                    UUID.randomUUID().toString(), entry.id, old.id, "SHARES_CONCEPTS",
+                    shared.toList().take(12), (shared.size.toDouble() / base).coerceIn(0.0, 1.0),
+                    System.currentTimeMillis()
+                ))
+            }
+        }
+        writeEntries(listOf(entry) + oldEntries)
+        if (additions.isNotEmpty()) {
+            val all = (loadRelations() + additions).distinctBy {
+                listOf(it.fromId, it.toId, it.type).sorted().joinToString("|")
+            }.takeLast(relationLimit)
+            writeRelations(all)
+        }
+    }
+
+    fun loadRelations(): List<NexusMemoryRelation> {
+        val raw = prefs.getString(relationKey, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val ca = obj.optJSONArray("sharedConcepts") ?: JSONArray()
+                    val shared = buildList {
+                        for (j in 0 until ca.length()) {
+                            val value = ca.optString(j)
+                            if (value.isNotBlank()) add(value)
+                        }
+                    }
+                    add(NexusMemoryRelation(
+                        obj.optString("id"), obj.optString("fromId"), obj.optString("toId"),
+                        obj.optString("type", "SHARES_CONCEPTS"), shared,
+                        obj.optDouble("strength", 0.0), obj.optLong("createdAt")
+                    ))
+                }
+            }.sortedByDescending { it.createdAt }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun writeRelations(items: List<NexusMemoryRelation>) {
+        val array = JSONArray()
+        items.takeLast(relationLimit).forEach { item ->
+            val concepts = JSONArray()
+            item.sharedConcepts.forEach { concepts.put(it) }
+            array.put(JSONObject().put("id", item.id).put("fromId", item.fromId)
+                .put("toId", item.toId).put("type", item.type)
+                .put("sharedConcepts", concepts).put("strength", item.strength)
+                .put("createdAt", item.createdAt))
+        }
+        prefs.edit().putString(relationKey, array.toString()).apply()
+    }
+
+    @Synchronized fun recordEvent(entryId: String, event: String, details: String) {
+        val all = loadEvents().toMutableList()
+        all.add(NexusMemoryEvent(UUID.randomUUID().toString(), entryId, event, details, System.currentTimeMillis()))
+        val array = JSONArray()
+        all.takeLast(eventLimit).forEach { item ->
+            array.put(JSONObject().put("id", item.id).put("entryId", item.entryId)
+                .put("event", item.event).put("details", item.details).put("timestamp", item.timestamp))
+        }
+        prefs.edit().putString(eventKey, array.toString()).apply()
+    }
+
+    fun loadEvents(): List<NexusMemoryEvent> {
+        val raw = prefs.getString(eventKey, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    add(NexusMemoryEvent(obj.optString("id"), obj.optString("entryId"),
+                        obj.optString("event"), obj.optString("details"), obj.optLong("timestamp")))
+                }
+            }.sortedByDescending { it.timestamp }
+        } catch (_: Exception) { emptyList() }
+    }
+
     fun clear() {
-        prefs.edit().remove(NEXUS_ENTRIES).apply()
+        prefs.edit().remove(NEXUS_ENTRIES).remove(relationKey).remove(eventKey).apply()
     }
 
     fun nextVersion(title: String): Int =
         (load().filter { it.title.equals(title, true) }.maxOfOrNull { it.version } ?: 0) + 1
 
     fun relevant(query: String, limit: Int = 10): List<NexusMemoryEntry> {
-        val queryConcepts = nexusExtractConcepts(query).toSet()
+        val all = load()
+        val queryConcepts = nexusExtractConcepts(query).map { it.lowercase(Locale.ROOT) }.toSet()
         if (queryConcepts.isEmpty()) return emptyList()
-        return load().map { entry ->
-            val overlap = entry.concepts.toSet().intersect(queryConcepts).size
-            val ageDays = ((System.currentTimeMillis() - entry.timestamp).coerceAtLeast(0L) /
-                86_400_000L).toDouble()
-            val recency = 1.0 / (1.0 + ageDays / 30.0)
-            entry to (overlap * 10.0 + recency)
-        }.filter { it.second > 1.0 }
-            .sortedByDescending { it.second }
-            .take(limit)
-            .map { it.first }
+        val direct = all.map { entry ->
+            val overlap = entry.concepts.map { it.lowercase(Locale.ROOT) }.toSet().intersect(queryConcepts).size
+            val days = ((System.currentTimeMillis() - entry.timestamp).coerceAtLeast(0L) / 86_400_000L).toDouble()
+            entry to (overlap * 10.0 + 1.0 / (1.0 + days / 30.0))
+        }.filter { it.second > 1.0 }.sortedByDescending { it.second }
+        val selected = direct.take(limit).map { it.first }.toMutableList()
+        val ids = selected.map { it.id }.toMutableSet()
+        val linkedIds = loadRelations().filter { it.fromId in ids || it.toId in ids }
+            .flatMap { listOf(it.fromId, it.toId) }.toSet()
+        all.filter { it.id in linkedIds && ids.add(it.id) }
+            .take((limit / 2).coerceAtLeast(1)).forEach { selected.add(it) }
+        return selected.take(limit)
     }
 }
 
@@ -330,6 +462,8 @@ private fun nexusExtractConcepts(text: String): List<String> {
 private fun NexusIntegratedApp(appContext: Context) {
     val memory = remember { NexusLivingMemory(appContext) }
     val entries = remember { mutableStateListOf<NexusMemoryEntry>().apply { addAll(memory.load()) } }
+    val relations = remember { mutableStateListOf<NexusMemoryRelation>().apply { addAll(memory.loadRelations()) } }
+    val evolutionEvents = remember { mutableStateListOf<NexusMemoryEvent>().apply { addAll(memory.loadEvents()) } }
     val core = remember { NexusIntegratedCore() }
 
     var prompt by remember { mutableStateOf("") }
@@ -348,21 +482,41 @@ private fun NexusIntegratedApp(appContext: Context) {
     fun refreshEntries() {
         entries.clear()
         entries.addAll(memory.load())
+        relations.clear()
+        relations.addAll(memory.loadRelations())
+        evolutionEvents.clear()
+        evolutionEvents.addAll(memory.loadEvents())
     }
 
-    fun saveMemory(type: String, title: String, content: String) {
-        memory.save(
-            NexusMemoryEntry(
-                id = UUID.randomUUID().toString(),
-                timestamp = System.currentTimeMillis(),
-                type = type,
-                title = title,
-                content = content,
-                concepts = nexusExtractConcepts(content),
-                version = memory.nextVersion(title)
-            )
+    fun saveMemory(
+        type: String, title: String, content: String, layer: String? = null,
+        statusValue: String? = null, confidence: Double = 0.65,
+        source: String = "CORE_OR_USER", parentIds: List<String> = emptyList()
+    ): NexusMemoryEntry {
+        val inferred = when {
+            type.contains("CONFLICT", true) -> "CONFLICT"
+            type.contains("POTENTIAL", true) || type.contains("HYPOTH", true) -> "POTENTIAL"
+            type.contains("META", true) -> "META"
+            type.contains("CORE", true) || type.contains("EVOLUTION", true) -> "EVOLUTION"
+            else -> "EXPERIENCE"
+        }
+        val chosenLayer = layer ?: inferred
+        val entry = NexusMemoryEntry(
+            id = UUID.randomUUID().toString(), timestamp = System.currentTimeMillis(),
+            type = type, title = title, content = content,
+            concepts = nexusExtractConcepts(content), version = memory.nextVersion(title),
+            layer = chosenLayer,
+            status = statusValue ?: when (chosenLayer) {
+                "POTENTIAL" -> "HYPOTHESIS"
+                "CONFLICT" -> "CONFLICTED"
+                else -> "ACTIVE"
+            },
+            confidence = confidence.coerceIn(0.0, 1.0), source = source,
+            parentIds = parentIds, updatedAt = System.currentTimeMillis()
         )
+        memory.save(entry)
         refreshEntries()
+        return entry
     }
 
     MaterialTheme(
@@ -382,12 +536,12 @@ private fun NexusIntegratedApp(appContext: Context) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("NEXUS ∞", color = cyan, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("TECHNISCHE BASIS • CORE + LIVING MEMORY", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
+                Text("CORE + LIVING MEMORY 1.0 • REKURSIVE TESTARCHITEKTUR", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelLarge)
 
                 NexusPanel("SYSTEMSTATUS") {
                     Text(status, color = cyan, fontWeight = FontWeight.SemiBold)
                     Text("Gespeicherte Erinnerungen: ${entries.size} / $NEXUS_MEMORY_LIMIT", color = Color.LightGray)
-                    Text("CORE: lokal • Living Memory: lokal • KI: Cloudflare-Bridge", color = Color.LightGray)
+                    Text("CORE: lokal • Living Memory: 1.0 • KI: Cloudflare-Bridge", color = Color.LightGray)
                 }
 
                 NexusPanel("AUFGABE FÜR NEXUS") {
@@ -433,7 +587,48 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     }
                                 }
                                 status = "CORE-ZYKLUS ABGESCHLOSSEN"
-                                if (autoSave) saveMemory("CORE_REPORT", "CORE-Bericht", query + "\n\n" + latestAnswer)
+                                if (autoSave) {
+                                    val coreEntry = saveMemory(
+                                        "CORE_REPORT", "CORE-Bericht", query + "\n\n" + latestAnswer,
+                                        layer = "EVOLUTION", confidence = if (report.accepted.isEmpty()) 0.35 else 0.7,
+                                        source = "NEXUS_CORE"
+                                    )
+                                    if (report.accepted.isNotEmpty()) {
+                                        val potentialText = report.accepted.take(6).joinToString("\n") {
+                                            it.statement + " (Score " + "%.1f".format(Locale.ROOT, it.score) + ")"
+                                        }
+                                        saveMemory(
+                                            "POTENTIAL_HYPOTHESIS", "Neue Potentiale aus CORE", potentialText,
+                                            layer = "POTENTIAL", statusValue = "HYPOTHESIS",
+                                            confidence = report.accepted.take(6).map { it.score / 100.0 }.average(),
+                                            source = "NEXUS_CORE", parentIds = listOf(coreEntry.id)
+                                        )
+                                    }
+                                    val conflictsText = report.candidates.filter { it.conflict }
+                                        .joinToString("\n") { it.statement + " — " + it.validationNote }
+                                    if (conflictsText.isNotBlank()) {
+                                        saveMemory(
+                                            "CONFLICT_REPORT", "Zu prüfende Widersprüche", conflictsText,
+                                            layer = "CONFLICT", statusValue = "CONFLICTED",
+                                            confidence = 0.6, source = "NEXUS_VALIDATION",
+                                            parentIds = listOf(coreEntry.id)
+                                        )
+                                    }
+                                    val eventDetails = "Entscheidung=" + report.decision +
+                                        "; Tiefe=" + report.depthReached +
+                                        "; Kandidaten=" + report.candidates.size +
+                                        "; akzeptiert=" + report.accepted.size +
+                                        "; mögliche Widersprüche=" + report.conflictCount
+                                    memory.recordEvent(coreEntry.id, "CORE_CYCLE", eventDetails)
+                                    saveMemory(
+                                        "META_REPORT", "Meta-Auswertung CORE",
+                                        "CORE-Zyklus ausgeführt. " + eventDetails +
+                                            ". Bewertungsregeln sind heuristisch und müssen getestet werden.",
+                                        layer = "META", confidence = 0.55,
+                                        source = "NEXUS_META_ENGINE", parentIds = listOf(coreEntry.id)
+                                    )
+                                    refreshEntries()
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -509,7 +704,11 @@ private fun NexusIntegratedApp(appContext: Context) {
                                         if (result.first) {
                                             latestAnswer = result.second
                                             status = "KI-ANTWORT EMPFANGEN"
-                                            if (autoSave) saveMemory("KI_BERICHT", "KI-Bericht", "AUFGABE:\n$task\n\nKI-ANTWORT:\n${result.second}")
+                                            if (autoSave) saveMemory(
+                                                "KI_BERICHT", "KI-Bericht",
+                                                "AUFGABE:\n$task\n\nKI-ANTWORT:\n${result.second}",
+                                                layer = "EXPERIENCE", confidence = 0.7, source = "OPENAI_API"
+                                            )
                                         } else {
                                             status = "FEHLER: ${result.second}"
                                         }
@@ -536,14 +735,33 @@ private fun NexusIntegratedApp(appContext: Context) {
                     ) { Text("BERICHT IM GEDÄCHTNIS SPEICHERN") }
                 }
 
-                NexusPanel("LIVING MEMORY") {
-                    Text("Das Gedächtnis verwendet weiterhin denselben SharedPreferences-Speicher wie Version 0.7. Vorhandene Einträge bleiben dadurch im bisherigen Speicherformat lesbar.", color = Color.LightGray)
-                    Text("Einträge: ${entries.size}", color = cyan, fontWeight = FontWeight.Bold)
+                NexusPanel("LIVING MEMORY 1.0") {
+                    Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
+                    Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Beziehungen: ${relations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
+                    listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
+                        Text("$" + "layerName: " + entries.count { it.layer == layerName }, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (relations.isNotEmpty()) {
+                        Text("GESPEICHERTE BEZIEHUNGEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                        val titles = entries.associate { it.id to it.title }
+                        relations.take(6).forEach { relation ->
+                            Text(
+                                "${titles[relation.fromId] ?: "Erinnerung"} ↔ ${titles[relation.toId] ?: "Erinnerung"} • ${relation.sharedConcepts.take(4).joinToString(", ")}",
+                                color = Color.LightGray, style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    if (evolutionEvents.isNotEmpty()) {
+                        Text("ENTWICKLUNGSVERLAUF", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
+                        evolutionEvents.take(4).forEach { event ->
+                            Text("${event.event}: ${event.details}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     entries.take(8).forEach { entry ->
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("${entry.type} • ${entry.title}", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text("${entry.layer} / ${entry.status} • ${entry.title}", color = Color.White, fontWeight = FontWeight.SemiBold)
                             Text(entry.content.take(220), color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
-                            Text("Konzepte: ${entry.concepts.take(8).joinToString(", ")}", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelSmall)
+                            Text("Quelle: ${entry.source} • Sicherheit: ${(entry.confidence * 100).toInt()}% • Konzepte: ${entry.concepts.take(8).joinToString(", ")}", color = Color(0xFFB7A7FF), style = MaterialTheme.typography.labelSmall)
                         }
                         Spacer(Modifier.height(4.dp))
                     }
