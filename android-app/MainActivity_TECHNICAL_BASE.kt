@@ -739,7 +739,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                     Text("Rückwärtskompatibel: bisherige 0.7-Einträge bleiben erhalten. Beziehungen, Potentiale, Widersprüche und Entwicklungsereignisse werden nun zusätzlich dauerhaft gespeichert.", color = Color.LightGray)
                     Text("Einträge: ${entries.size} / $NEXUS_MEMORY_LIMIT • Beziehungen: ${relations.size} • Ereignisse: ${evolutionEvents.size}", color = cyan, fontWeight = FontWeight.Bold)
                     listOf("EXPERIENCE", "POTENTIAL", "EVOLUTION", "CONFLICT", "META").forEach { layerName ->
-                        Text("$" + "layerName: " + entries.count { it.layer == layerName }, color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                        Text("$layerName: ${entries.count { it.layer == layerName }}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                     }
                     if (relations.isNotEmpty()) {
                         Text("GESPEICHERTE BEZIEHUNGEN", color = Color(0xFFB7A7FF), fontWeight = FontWeight.Bold)
