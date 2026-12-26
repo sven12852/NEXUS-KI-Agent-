@@ -146,10 +146,10 @@ private fun nexusHypothesisTextSimilarity(first: String, second: String): Double
 }
 
 private fun runNexusExperimentSimulation(
-    protocolId: String, scenario: String, sampleSize: Int = 100
+    protocolId: String, scenario: String, sampleSize: Int = 100, seedOverride: Long? = null
 ): NexusExperimentSimulation {
     val now = System.currentTimeMillis()
-    val seed = now xor protocolId.hashCode().toLong() xor scenario.hashCode().toLong()
+    val seed = seedOverride ?: (now xor protocolId.hashCode().toLong() xor scenario.hashCode().toLong())
     val random = Random(seed)
     var controlErrors = 0
     var testErrors = 0
@@ -1670,7 +1670,7 @@ private fun NexusIntegratedApp(appContext: Context) {
                         Text("Die Auswertung wird bei aktiviertem Auto-Speichern dauerhaft in Living Memory abgelegt. Wiederholung bedeutet noch keinen Wahrheitsnachweis.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                NexusPanel("EXPERIMENT ENGINE 1.2 — PROTOKOLL & SIMULATIONSSTART") {
+                NexusPanel("EXPERIMENT ENGINE 2.7 — MEHRFACHLAUF & AUSWERTUNG") {
                     Text(
                         "Hier werden Hypothesen in überprüfbare Versuche überführt. Nur tatsächlich erhobene Werte eintragen. Ein gespeicherter Datensatz ist noch keine unabhängige Bestätigung.",
                         color = Color.LightGray
@@ -1742,6 +1742,19 @@ private fun NexusIntegratedApp(appContext: Context) {
                                         status = "SIMULATION ABGESCHLOSSEN — KÜNSTLICHE DATEN, KEIN REALER BELEG"
                                     }, modifier = Modifier.fillMaxWidth()) { Text("START: $scenario") }
                                 }
+                                listOf("NEUTRAL", "HYPOTHETISCHER NUTZEN", "HYPOTHETISCHER SCHADEN").forEach { scenario ->
+                                    OutlinedButton(onClick = {
+                                        val baseSeed = System.currentTimeMillis() xor record.id.hashCode().toLong() xor scenario.hashCode().toLong()
+                                        repeat(10) { runIndex ->
+                                            val result = runNexusExperimentSimulation(
+                                                record.id, scenario, seedOverride = baseSeed + runIndex * 7919L
+                                            )
+                                            memory.saveExperimentSimulation(result)
+                                        }
+                                        experimentSimulations = memory.loadExperimentSimulations()
+                                        status = "10 SIMULATIONSDURCHLÄUFE ABGESCHLOSSEN — NUR KÜNSTLICHE DATEN"
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("10 DURCHLÄUFE: $scenario") }
+                                }
                                 val latestSimulation = experimentSimulations.firstOrNull { it.protocolId == record.id }
                                 if (latestSimulation != null) {
                                     val controlRate = latestSimulation.controlErrors * 100.0 / latestSimulation.sampleSize
@@ -1750,7 +1763,30 @@ private fun NexusIntegratedApp(appContext: Context) {
                                     Text("Kontrollgruppe: ${latestSimulation.controlErrors}/${latestSimulation.sampleSize} Fehler (${String.format(Locale.GERMANY, "%.1f", controlRate)}%)", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                                     Text("Testgruppe: ${latestSimulation.testErrors}/${latestSimulation.sampleSize} Fehler (${String.format(Locale.GERMANY, "%.1f", testRate)}%)", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                                     Text("Seed: ${latestSimulation.seed} • ${SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY).format(Date(latestSimulation.timestamp))}", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
-                                    Text("Künstliches Zufallsmodell mit angenommener Effektgröße; kein Messwert. Der Hypothesenstatus wird nicht verändert.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
+                                    OutlinedButton(onClick = {
+                                        val replay = runNexusExperimentSimulation(
+                                            latestSimulation.protocolId, latestSimulation.scenario,
+                                            latestSimulation.sampleSize, latestSimulation.seed
+                                        )
+                                        memory.saveExperimentSimulation(replay)
+                                        experimentSimulations = memory.loadExperimentSimulations()
+                                        status = "WIEDERHOLUNG MIT IDENTISCHEM SEED ABGESCHLOSSEN"
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("LETZTEN LAUF MIT GLEICHEM SEED WIEDERHOLEN") }
+                                    val scenarioRuns = experimentSimulations.filter {
+                                        it.protocolId == record.id && it.scenario == latestSimulation.scenario
+                                    }
+                                    if (scenarioRuns.isNotEmpty()) {
+                                        val controlRates = scenarioRuns.map { it.controlErrors * 100.0 / it.sampleSize }
+                                        val testRates = scenarioRuns.map { it.testErrors * 100.0 / it.sampleSize }
+                                        fun mean(values: List<Double>) = values.average()
+                                        fun spread(values: List<Double>) = kotlin.math.sqrt(
+                                            values.map { (it - mean(values)) * (it - mean(values)) }.average()
+                                        )
+                                        Text("AUSWERTUNG • ${scenarioRuns.size} GESPEICHERTE DURCHLÄUFE", color = cyan, fontWeight = FontWeight.Bold)
+                                        Text("Kontrollgruppe: Mittel ${String.format(Locale.GERMANY, "%.1f", mean(controlRates))}% • Min ${String.format(Locale.GERMANY, "%.1f", controlRates.minOrNull() ?: 0.0)}% • Max ${String.format(Locale.GERMANY, "%.1f", controlRates.maxOrNull() ?: 0.0)}% • Streuung ${String.format(Locale.GERMANY, "%.1f", spread(controlRates))} Prozentpunkte", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                        Text("Testgruppe: Mittel ${String.format(Locale.GERMANY, "%.1f", mean(testRates))}% • Min ${String.format(Locale.GERMANY, "%.1f", testRates.minOrNull() ?: 0.0)}% • Max ${String.format(Locale.GERMANY, "%.1f", testRates.maxOrNull() ?: 0.0)}% • Streuung ${String.format(Locale.GERMANY, "%.1f", spread(testRates))} Prozentpunkte", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Text("Reproduzierbarkeit: Der letzte Lauf kann mit identischem Seed erneut berechnet werden. Zufallsmodell und Effektannahme bleiben künstlich; kein Messwert und kein Wahrheitsnachweis. Der Hypothesenstatus wird nicht verändert.", color = Color(0xFFFFC875), style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
