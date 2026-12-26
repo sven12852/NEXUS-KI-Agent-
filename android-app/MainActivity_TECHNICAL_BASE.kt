@@ -1784,6 +1784,38 @@ private fun NexusIntegratedApp(appContext: Context) {
                             }
                         }
                     }
+                    if (selectedEvidenceId.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val historyText = memory.loadEvidenceReviewHistory(selectedEvidenceId)
+                                val selectedTitle = entries.firstOrNull { it.id == selectedEvidenceId }?.title ?: "NEXUS-Eintrag"
+                                val dateFormat = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.GERMANY)
+                                val report = buildString {
+                                    appendLine("NEXUS CORE 2.4 — MANUELLES BELEGPRÜFPROTOKOLL")
+                                    appendLine("Eintrag: $selectedTitle")
+                                    appendLine("Eintrags-ID: $selectedEvidenceId")
+                                    appendLine("Hinweis: Manuelle Bewertungen; keine automatische Wahrheitsprüfung.")
+                                    appendLine()
+                                    if (historyText.isEmpty()) {
+                                        appendLine("Noch keine protokollierten Prüfänderungen.")
+                                    } else {
+                                        historyText.forEach { event ->
+                                            appendLine(dateFormat.format(Date(event.timestamp)))
+                                            appendLine("Status: ${event.previousStatus} -> ${event.newStatus}")
+                                            appendLine("Version: ${event.entryVersion}")
+                                            appendLine("Methode: ${event.method}")
+                                            if (event.reference.isNotBlank()) appendLine("Referenz: ${event.reference}")
+                                            appendLine()
+                                        }
+                                    }
+                                }
+                                val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("NEXUS Belegprüfprotokoll", report))
+                                Toast.makeText(appContext, "Prüfprotokoll in Zwischenablage kopiert", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("PRÜFVERLAUF KOPIEREN") }
+                    }
                     Text("EINTRÄGE ZUR AUSWAHL", color = cyan, fontWeight = FontWeight.Bold)
                     entries.take(12).forEach { entry ->
                         OutlinedButton(
