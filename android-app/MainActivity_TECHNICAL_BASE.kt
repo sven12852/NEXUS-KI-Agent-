@@ -318,7 +318,7 @@ private data class NexusEvidenceReviewEvent(
 
 private fun nexusHasExplicitFailureMarker(entry: NexusMemoryEntry): Boolean {
     val text = entry.title + "\n" + entry.content
-    return Regex(String.raw`(?i)(\[FEHLER\]|FEHLTRITT\s*:|FEHLERERFAHRUNG\s*:)`).containsMatchIn(text)
+    return Regex("""(?i)(\[FEHLER\]|FEHLTRITT\s*:|FEHLERERFAHRUNG\s*:)""").containsMatchIn(text)
 }
 
 private data class NexusArchivedExperience(
